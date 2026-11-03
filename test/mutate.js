@@ -89,6 +89,11 @@ const M = [
   ['hook.js', 'if (c && sameArgs(inp.tool_input, L.bridgeArgs(c, cfg))) {', 'if (c) {', 'H30c '],
   ['hook.js', 'const c = bridgeWaiting(st, inp.session_id);\n    if (c && sameArgs', 'const c = L.listChains()[0];\n    if (c && sameArgs', 'H30c '],
   // installer
+  ['lib.js', "return platform === 'linux' ? p : p.toLowerCase();", 'return p.toLowerCase();', 'N1 '],
+  ['lib.js', "return platform === 'linux' ? p : p.toLowerCase();", 'return p;', 'N1 '],
+  ['install.js', "if (process.platform !== 'win32') { say('4/5 no scheduled task needed here", "if (false) { say('4/5 no scheduled task needed here", 'I3 '],
+  ['test/e2e.sh', '$(native -w "$E2E/settings.json")', '$(cygpath -w "$E2E/settings.json")', 'I3 '],
+  ['test/e2e-wrap.sh', 'if command -v cmd.exe >/dev/null 2>&1; then', 'if true; then', 'I3 '],
   ['install.js', 'return c === HOOK_CMD || /autosplit', 'return /autosplit', 'I1 '],
   ['install.js', "return c === HOOK_CMD || /autosplit[^\"'\\/\\\\]*[\\/\\\\]hook\\.js/.test(c);", 'return c === HOOK_CMD;', 'I1 '],
   ['install.js', "return c === HOOK_CMD || /autosplit[^\"'\\/\\\\]*[\\/\\\\]hook\\.js/.test(c);", "return c.includes('autosplit/hook.js');", 'I1 '],

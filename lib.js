@@ -35,7 +35,6 @@ const DEFAULTS = {
   quietSeconds: 120,
   limitRetryMinutes: 30,
   maxLimitRetries: 48,
-  memoryNeedGB: 3,
   idleExitMinutes: 10,
   maxRunMinutes: 240, // then the run is ended and resumed (a hung session must not hold its folder)
   launchMode: 'visible', // 'visible': own console window + Remote Control (app/phone); 'headless' (claude -p) only in tests (AUTOSPLIT_ALLOW_HEADLESS)
@@ -54,7 +53,6 @@ const DEFAULTS = {
   terminalCommand: null, // custom: argv array with {node} {launcher} {spec} {title} {cwd}, e.g. ["wt","-w","0","nt","{node}","{launcher}","{spec}"]
   wrapGraceSeconds: 8, // `autosplit run`: after the handoff, this long quiet before the next session starts in the same terminal
   closePreviousAfterSeconds: 60, // app sessions: the continuation archives its finished parent this long after the parent's Stop (time to type into it instead); null = off
-  memoryCheckScript: null, // optional: a PowerShell script run with -NeedGB <memoryNeedGB> before each launch; exit 1 delays the launch
 };
 
 function config() {
@@ -251,7 +249,10 @@ function isAlive(pid) {
   try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 
-function normDir(d) { return path.resolve(d).replace(/[\\/]+$/, '').toLowerCase(); }
+function normDir(d, platform = process.platform) {
+  const p = path.resolve(d).replace(/[\\/]+$/, '');
+  return platform === 'linux' ? p : p.toLowerCase(); // Linux file systems are case-sensitive
+}
 
 module.exports = {
   P, DEFAULTS, config, isDisabled, ensureDirs, writeJson, readJson, log,

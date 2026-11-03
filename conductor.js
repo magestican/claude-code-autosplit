@@ -109,16 +109,6 @@ function gitSnapshot(cwd) {
   } catch { return { head: null, dirty: null }; }
 }
 
-function memoryOk(cfg) {
-  if (process.env.AUTOSPLIT_SKIP_MEMCHECK) return true;
-  const script = cfg.memoryCheckScript;
-  if (!script || process.platform !== 'win32' || !fs.existsSync(script)) return true;
-  try {
-    execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-NeedGB', String(cfg.memoryNeedGB), '-WaitMinutes', '0'], { stdio: 'ignore', timeout: 60000, windowsHide: true });
-    return true;
-  } catch { return false; }
-}
-
 function sessionsUsed(chain) { return new Set(chain.runs.map((r) => r.sid)).size; }
 
 function buildPrompt(chain, n, cfg, handoffFile) {
@@ -507,7 +497,6 @@ function checkHost(c, cfg) {
 }
 
 let idleSince = Date.now();
-let lastMemLog = 0;
 function tick() {
   const cfg = L.config();
   const chains = L.listChains();
@@ -545,7 +534,6 @@ function tick() {
       if (!quiet(c, cfg)) continue;
       if (!c.retry && today >= cfg.maxSessionsPerDay) { if (c.reason !== 'daily cap') { c.reason = 'daily cap'; L.saveChain(c); } continue; }
       if (!fs.existsSync(c.cwd)) { finish(c, 'failed', `folder is gone: ${c.cwd}`); continue; }
-      if (!memoryOk(cfg)) { if (Date.now() - lastMemLog > 600e3) { lastMemLog = Date.now(); L.log('conductor', 'not enough free commit memory, waiting'); } break; }
       c.reason = null;
       launch(c, cfg);
       active++; busy.add(L.normDir(c.cwd)); if (!c.retry) today++;

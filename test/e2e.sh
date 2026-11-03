@@ -3,6 +3,7 @@
 # a throwaway git repo. Nothing global is touched (hooks come from a --settings file).
 # Usage: sh test/e2e.sh [model]   -> prints the chain at the end
 set -e
+native() { cygpath "$@" 2>/dev/null || eval "printf %s \"\${$#}\""; } # Git Bash paths on Windows; unchanged elsewhere
 MODEL=${1:-claude-sonnet-5}
 ROOT=$(cd "$(dirname "$0")/.." && pwd -W 2>/dev/null || pwd)
 # Visible sessions stop at the folder-trust dialog in an untrusted folder (then fall back to headless
@@ -31,11 +32,11 @@ node -e 'let s="";for(let i=0;i<700;i++)s+=`line ${i}: the quick brown fox jumps
 export AUTOSPLIT_NO_TASK=1
 # The rule text goes in as it will after install.js puts it in the global CLAUDE.md.
 RULE="$ROOT/docs/CLAUDE-RULE.md"
-export AUTOSPLIT_EXTRA_ARGS="[\"--settings\",\"$(cygpath -m "$E2E/settings.json" 2>/dev/null || echo "$E2E/settings.json")\",\"--append-system-prompt-file\",\"$RULE\"]"
+export AUTOSPLIT_EXTRA_ARGS="[\"--settings\",\"$(native -m "$E2E/settings.json")\",\"--append-system-prompt-file\",\"$RULE\"]"
 echo "E2E dir: $E2E"
 PROMPT='Goal: produce out/step1.txt ... out/step6.txt, each committed separately. Do the steps strictly in order. For each step i: (a) use the Read tool to read big.txt in full (it is needed context), (b) write out/step<i>.txt containing "done <i>", (c) run: git add out/step<i>.txt && git commit -qm "step <i>". Do not batch steps.'
 [ -z "$E2E_NO_GIT" ] || PROMPT='Goal: produce out/step1.txt ... out/step6.txt, strictly in order (this folder is not a git repo; there is nothing to commit). For each step i: (a) use the Read tool to read big.txt in full (it is needed context), (b) write out/step<i>.txt containing "done <i>". Do not batch steps.'
-echo "$PROMPT" | claude -p --settings "$(cygpath -w "$E2E/settings.json")" --append-system-prompt-file "$RULE" --permission-mode auto --permission-prompts none --model "$MODEL" --output-format json > "$E2E/origin.out.json" 2> "$E2E/origin.err.txt" || true
+echo "$PROMPT" | claude -p --settings "$(native -w "$E2E/settings.json")" --append-system-prompt-file "$RULE" --permission-mode auto --permission-prompts none --model "$MODEL" --output-format json > "$E2E/origin.out.json" 2> "$E2E/origin.err.txt" || true
 echo "origin session finished"
 # wait for the conductor to finish the chain (it exits idle)
 for i in $(seq 1 180); do

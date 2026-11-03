@@ -57,6 +57,8 @@ In PowerShell, clone to `"$HOME\.claude\skills\autosplit"` instead. The installe
 
 To remove it, run `node install.js --uninstall`. That removes the hooks, the scheduled task and the rule section, and keeps your data in `~/.claude/autosplit/`.
 
+On Linux and macOS the installer registers no background service. Your next session's hook starts the conductor when it is needed, so a chain queued before a reboot waits until you next open Claude Code. On a Linux machine with no desktop, such as a server over SSH, autosplit has no window to open. Run your sessions inside tmux, or start them with `autosplit.js run`, and the chain continues in that terminal. If neither applies, the chain goes `blocked` and names the command to run.
+
 ## What it changes on your machine
 
 Read this before you install, because the hooks run in every Claude Code session you start:
@@ -159,7 +161,7 @@ Settings live in `~/.claude/autosplit/config.json`, which every hook call reads.
 ## What is proven and what is not
 
 - **Used daily on Windows** with interactive, terminal and app sessions. That is where all the real mileage comes from.
-- **Linux:** the test suite passes in containers on Node 20 and 22, with a fake `claude`. No real terminal window has been opened there.
+- **Linux:** the test suite passes in containers on Node 20 and 22, with a fake `claude`. Install, re-install and uninstall also ran there as a non-root user with no git identity. No real Claude session or terminal window has run on Linux yet.
 - **macOS:** nothing has been run. The terminal openers have unit tests that only check the command each one builds. Reports and fixes are welcome.
 - **`approveContinuation`:** tests feed the hook its input and cannot see the approval dialog, so they prove the answer it gives and not that the dialog stays away.
 - **Sessions that never start** cannot close their parent, and a continuation stuck at startup has no stuck detection on the app path yet.

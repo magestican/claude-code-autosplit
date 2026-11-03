@@ -224,7 +224,7 @@ function conduct(home, plan, timeoutMs = 30000, until = null, extraEnv = { AUTOS
   const trust = path.join(home, 'claude.json');
   if (!fs.existsSync(trust)) fs.writeFileSync(trust, JSON.stringify({ projects: Object.fromEntries([home, path.join(home, 'repo'), path.join(home, 'repo2')].map((d) => [d.replace(/\\/g, '/'), { hasTrustDialogAccepted: true }])) }));
   return new Promise((resolve, reject) => {
-    const p = spawn(process.execPath, [CONDUCTOR], { env: { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_CLAUDE_BIN: FAKE, FAKE_PLAN: planFile, AUTOSPLIT_TICK_MS: '100', AUTOSPLIT_SKIP_MEMCHECK: '1', AUTOSPLIT_NO_WINDOW: '1', AUTOSPLIT_CLAUDE_JSON: trust, ...PARENT_MARKERS, ...extraEnv }, stdio: 'ignore' });
+    const p = spawn(process.execPath, [CONDUCTOR], { env: { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_CLAUDE_BIN: FAKE, FAKE_PLAN: planFile, AUTOSPLIT_TICK_MS: '100', AUTOSPLIT_NO_WINDOW: '1', AUTOSPLIT_CLAUDE_JSON: trust, ...PARENT_MARKERS, ...extraEnv }, stdio: 'ignore' });
     // Wrappers this test's conductor started (recorded in its chain files) end with the test.
     const endWrappers = () => { for (const c of chains(home)) if (c.host && c.host.pid) { try { process.kill(c.host.pid); } catch {} } };
     const timer = setTimeout(() => { p.kill(); endWrappers(); reject(new Error('conductor did not finish')); }, timeoutMs);
@@ -307,7 +307,7 @@ test('C7 pause: nothing starts; resume: it does', async () => {
   const home = mkHome({ idleExitMinutes: 0.01 }); const repo = gitRepo(home); const id = seedChain(home, repo);
   fs.writeFileSync(path.join(home, 'PAUSE'), 'x');
   const planFile = path.join(home, 'plan.json'); fs.writeFileSync(planFile, JSON.stringify([{ handoff: H(repo, '', 'done') }]));
-  const p = spawn(process.execPath, [CONDUCTOR], { env: { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_CLAUDE_BIN: FAKE, FAKE_PLAN: planFile, AUTOSPLIT_TICK_MS: '100', AUTOSPLIT_SKIP_MEMCHECK: '1', AUTOSPLIT_ALLOW_HEADLESS: '1' }, stdio: 'ignore' });
+  const p = spawn(process.execPath, [CONDUCTOR], { env: { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_CLAUDE_BIN: FAKE, FAKE_PLAN: planFile, AUTOSPLIT_TICK_MS: '100', AUTOSPLIT_ALLOW_HEADLESS: '1' }, stdio: 'ignore' });
   // Listening from the start: a conductor that exits during the wait below otherwise leaves a promise nothing can
   // settle, and node cancels this test and every one after it.
   const exited = new Promise((r) => p.on('exit', r));
@@ -320,7 +320,7 @@ test('C7 pause: nothing starts; resume: it does', async () => {
 test('C8 a second conductor exits at once', async () => {
   const home = mkHome(); const id = seedChain(home, home);
   const planFile = path.join(home, 'plan.json'); fs.writeFileSync(planFile, JSON.stringify([{ handoff: H(home, '', 'done'), sleepMs: 1500 }]));
-  const env = { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_CLAUDE_BIN: FAKE, FAKE_PLAN: planFile, AUTOSPLIT_TICK_MS: '100', AUTOSPLIT_SKIP_MEMCHECK: '1', AUTOSPLIT_ALLOW_HEADLESS: '1' };
+  const env = { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_CLAUDE_BIN: FAKE, FAKE_PLAN: planFile, AUTOSPLIT_TICK_MS: '100', AUTOSPLIT_ALLOW_HEADLESS: '1' };
   const p1 = spawn(process.execPath, [CONDUCTOR], { env, stdio: 'ignore' });
   await new Promise((r) => setTimeout(r, 500));
   const t0 = Date.now();
@@ -347,7 +347,7 @@ test('C10 a run that died with an earlier conductor is finalised on restart', as
 test('C11 stop request: current session finishes, chain ends', async () => {
   const home = mkHome(); const repo = gitRepo(home); const id = seedChain(home, repo);
   const planFile = path.join(home, 'plan.json'); fs.writeFileSync(planFile, JSON.stringify([{ handoff: H(repo, 'more'), sleepMs: 1200, touch: 'f.txt' }]));
-  const p = spawn(process.execPath, [CONDUCTOR], { env: { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_CLAUDE_BIN: FAKE, FAKE_PLAN: planFile, AUTOSPLIT_TICK_MS: '100', AUTOSPLIT_SKIP_MEMCHECK: '1', AUTOSPLIT_ALLOW_HEADLESS: '1' }, stdio: 'ignore' });
+  const p = spawn(process.execPath, [CONDUCTOR], { env: { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_CLAUDE_BIN: FAKE, FAKE_PLAN: planFile, AUTOSPLIT_TICK_MS: '100', AUTOSPLIT_ALLOW_HEADLESS: '1' }, stdio: 'ignore' });
   await new Promise((r) => setTimeout(r, 600));
   spawnSync(process.execPath, [path.join(ROOT, 'autosplit.js'), 'stop', id], { env: { ...process.env, AUTOSPLIT_HOME: home } });
   await new Promise((r) => p.on('exit', r));
@@ -951,6 +951,27 @@ test('C14 bridge chains belong to the hook: the conductor never launches, re-que
 });
 
 // ---------------------------------------------------------------- installer
+test('N1 folders that differ only by case are different folders on Linux, the same elsewhere', () => {
+  const { normDir } = require('../lib');
+  assert.notStrictEqual(normDir('/x/App', 'linux'), normDir('/x/app', 'linux'));
+  assert.strictEqual(normDir('/x/App', 'win32'), normDir('/x/app', 'win32'));
+  assert.strictEqual(normDir('/x/App', 'darwin'), normDir('/x/app', 'darwin'));
+  assert.strictEqual(normDir('/x/app/', 'linux'), normDir('/x/app', 'linux'));
+});
+test('I3 the install scripts stay portable: Windows tools only behind a platform check', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'install.js'), 'utf8');
+  const guard = src.indexOf("if (process.platform !== 'win32') { say('4/5 no scheduled task needed here");
+  assert.ok(guard >= 0, 'the scheduled task step returns early off Windows');
+  for (const tool of ["execFileSync('schtasks'", 'fs.writeFileSync(vbs,']) {
+    const at = src.indexOf(tool);
+    assert.ok(at > guard, tool + ' must come after the platform check');
+  }
+  for (const f of ['e2e.sh', 'e2e-wrap.sh']) {
+    const sh = fs.readFileSync(path.join(ROOT, 'test', f), 'utf8');
+    assert.doesNotMatch(sh, /\$\(cygpath/, f + ': cygpath only through native()');
+  }
+  assert.match(fs.readFileSync(path.join(ROOT, 'test', 'e2e-wrap.sh'), 'utf8'), /if command -v cmd\.exe/);
+});
 test('I1 install, re-install and uninstall work from a folder with any name and keep the user\'s own lines', () => {
   const box = fs.mkdtempSync(path.join(os.tmpdir(), 'autosplit-i1-'));
   const dir = path.join(box, 'some-unrelated-name'); const hm = path.join(box, 'home');
