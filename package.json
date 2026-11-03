@@ -1,0 +1,13 @@
+{
+  "name": "claude-code-autosplit",
+  "version": "1.0.0",
+  "description": "Claude Code sessions split themselves before they get expensive or compact, and the work continues in a fresh session.",
+  "private": true,
+  "license": "MIT",
+  "repository": "github:magestican/claude-code-autosplit",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test test/autosplit.test.js",
+    "mutate": "node test/mutate.js"
+  }
+}

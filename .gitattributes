@@ -1,0 +1,13 @@
+# core.autocrlf=true injects CRLF on checkout, so line endings are pinned here.
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.sh text eol=lf
+*.png binary
+*.jpg binary
+*.webp binary
+*.glb binary
+*.wav binary
+*.ogg binary
+*.mp3 binary
+*.mp4 binary
+*.pdf binary
