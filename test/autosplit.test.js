@@ -119,11 +119,25 @@ test('H8 armed without a handoff: asked twice, then let go (no loop)', () => {
   assert.strictEqual(stop(home, t, { stop_hook_active: true }), null);
   assert.strictEqual(stop(home, t), null, 'disarmed after giving up');
 });
+test('H9c an untrusted folder: the message says the chain will not start, not that it will continue', () => {
+  const home = mkHome(); const t = mkTranscript(home, [60000, 205000]);
+  post(home, t);
+  writeHandoff(home, 'S1', goodHandoff(home));
+  const trust = path.join(home, 'claude.json');
+  fs.writeFileSync(trust, JSON.stringify({ projects: {} }));
+  const r = stop(home, t, {}, { AUTOSPLIT_CLAUDE_JSON: trust });
+  assert.doesNotMatch(r.systemMessage, /will continue/);
+  assert.match(r.systemMessage, /NOT start/);
+  assert.ok(r.systemMessage.includes(home), 'names the folder');
+  assert.ok(r.systemMessage.includes('retry'), 'says how to resume');
+});
 test('H9 valid handoff: chain queued with goal, folder, model, mode; the user sees a message', () => {
   const home = mkHome(); const t = mkTranscript(home, [60000, 205000]);
   post(home, t);
   writeHandoff(home, 'S1', goodHandoff(home));
-  const r = stop(home, t);
+  const trust = path.join(home, 'claude.json');
+  fs.writeFileSync(trust, JSON.stringify({ projects: { [home.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true } } }));
+  const r = stop(home, t, {}, { AUTOSPLIT_CLAUDE_JSON: trust });
   assert.match(r.systemMessage, /will continue "Step 2"/);
   const [c] = chains(home);
   assert.strictEqual(c.status, 'queued');

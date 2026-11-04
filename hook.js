@@ -188,6 +188,7 @@ function onStop(inp, cfg, isAuto) {
       const c = queueChain(inp, st, r.h, cfg);
       if (L.isBridge(c)) reply = { decision: 'block', reason: bridgeAsk(c, cfg, file, true) };
       else if (c && c.host) msg = `[autosplit] Handoff accepted: this session closes in ~${cfg.wrapGraceSeconds} s and "${c.queue[0].title}" continues in a fresh session in this terminal (chain ${c.id}). Type anything to keep talking here instead.`;
+      else if (c && !require('./conductor').folderTrusted(c.cwd)) msg = `[autosplit] Handoff saved, but chain ${c.id} will NOT start by itself: ${c.cwd} is not trusted for interactive sessions. Open Claude Code there once (claude), accept the prompt, then: ${CONTROL} retry ${c.id}`;
       else if (c) msg = `[autosplit] Handoff accepted: chain ${c.id} will continue "${c.queue[0].title}" automatically in ${c.cwd}. Status: ${CONTROL} status`;
       else msg = `[autosplit] Handoff accepted (status ${r.h.status}); nothing to continue.`;
     }
