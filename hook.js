@@ -119,7 +119,10 @@ function allowedWhenHard(inp, sub) {
   }
   if (t === 'Bash' || t === 'PowerShell') {
     // Quoted text (commit messages, heredocs inside "$(...)", PowerShell here-strings) is data, not commands.
-    const bare = String(i.command || '').replace(/@'[\s\S]*?'@|@"[\s\S]*?"@/g, 'Q').replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, 'Q');
+    // Except autosplit's own path: the control command is written quoted, and it must survive past the limit.
+    const bare = String(i.command || '').replace(/@'[\s\S]*?'@|@"[\s\S]*?"@/g, 'Q')
+      .replace(/(["'])[^"';|&\n]*autosplit[\\/]autosplit\.js\1/gi, 'autosplit/autosplit.js')
+      .replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, 'Q');
     const segs = bare.split(/&&|\|\||;|\||\n/).map((s) => s.trim()).filter(Boolean);
     return segs.length > 0 && segs.every((s) => SHELL_OK.test(s.replace(/^\(+/, '')));
   }

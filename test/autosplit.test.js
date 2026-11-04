@@ -416,6 +416,10 @@ test('H26 past the hard limit new work is refused, landing the work is not', () 
   assert.ok(denied(pre(home, t, 'Agent', { prompt: 'x' })));
   assert.ok(!denied(pre(home, t, 'Bash', { command: 'git add docs/BACKLOG.md && git commit -m "x" && git push' })));
   assert.ok(!denied(pre(home, t, 'Read', { file_path: 'x' })));
+  assert.ok(!denied(pre(home, t, 'Bash', { command: 'node "C:\\Users\\x\\tools\\autosplit\\autosplit.js" status' })), 'the control command as the docs write it, quoted');
+  assert.ok(!denied(pre(home, t, 'Bash', { command: "node 'C:/Program Files/autosplit/autosplit.js' status" })), 'single quotes, a space in the path');
+  assert.ok(denied(pre(home, t, 'Bash', { command: 'node "C:\\Users\\x\\work.js" status' })), 'any other quoted script stays refused');
+  assert.ok(denied(pre(home, t, 'Bash', { command: 'node "C:\\x\\autosplit\\autosplit.js" status && npm test' })), 'the control command does not smuggle work through');
   assert.ok(!denied(pre(home, t, 'Bash', { command: 'git commit -m "fix; it | works && more" -- a.js' })), 'separators inside a message');
   assert.ok(!denied(pre(home, t, 'Bash', { command: "git commit -m \"$(cat <<'EOF'\nTitle\n\nBody; with | stuff\nEOF\n)\" -- a.js && git push -u origin main" })), 'heredoc message');
   assert.ok(!denied(pre(home, t, 'PowerShell', { command: "git commit -m @'\nline; two\n'@ -- a.js" })), 'PowerShell here-string');
