@@ -32,9 +32,12 @@ function softText(ctx, start, file, interactive) {
     'Wrap up: finish the step you are on to a safe point (tests green, commit and push as the project rules say) and do not start new steps. ' +
     `Then write the handoff file ${file} as JSON: ${L.SCHEMA_TEXT} . ` +
     `status "done" = the goal is finished; "blocked" = nothing more can proceed without ${O}; "continue" = a fresh session starts by itself on next[0], in cwd, and may go on to the later items. ` +
+    `A chain continues while work remains: any item left in next means "continue" (what needs ${O} rides along in blocked_on_user); a job Claude Code stopped for low memory goes back in next, this continuation is the ask. ` +
     'Make every next[].prompt self-contained (the new session has none of this context). Update docs/BACKLOG.md if the project keeps one. ' +
-    'If background tasks or sub-agents you started are still running, wait for them first. Then end your turn' +
-    (interactive ? ` (tell ${O} in one or two lines what was done and what the next session will do; it starts automatically).` : '.');
+    'Wait for background tasks whose result you need; stop the ones you no longer need (a local server, a watcher). ' +
+    `Then tell autosplit you are finished: ${CONTROL} done (it checks the handoff file; fix what it reports and run it again). Then end your turn` +
+    (interactive ? ` (tell ${O} in one or two lines what was done and what the next session will do).` : '.') +
+    ' The next session starts the moment this turn ends.';
 }
 
 // now=false: sent after a tool ran (PostToolUse), so it must not claim that tool was refused.
@@ -42,7 +45,8 @@ function hardText(ctx, hard, file, now) {
   return `[autosplit] Context ${K(ctx)} is past the ${K(hard)} limit. ${ORIGIN}` +
     (now ? 'This tool call was refused (new work). ' : 'From your next tool call on, new work is refused by a PreToolUse hook. ') +
     'Still allowed: reading, git (commit/push), ' +
-    `writing ${file} and .md docs, waiting for background tasks. Write the handoff (schema: ${L.SCHEMA_TEXT}), then end your turn.`;
+    `writing ${file} and .md docs, waiting for background tasks. Write the handoff (schema: ${L.SCHEMA_TEXT}), run ${CONTROL} done, then end your turn. ` +
+    'A chain continues while work remains: any item left in next means status "continue".';
 }
 
 function subText(ctx) {
@@ -70,6 +74,7 @@ function onPostToolUse(inp, cfg, isAuto) {
   if (u.model) st.model = u.model;
   st.permissionMode = inp.permission_mode;
   st.level = 'ok'; // read by onPreToolUse; set to 'hard' below when new work must be refused
+  if (st.noSplit) { L.saveState(key, st); return; } // a session marked noSplit runs without split limits
   const eligible = u.ctx >= cfg.softTokens && u.ctx - st.start >= cfg.minGrowthTokens;
   if (!eligible) { L.saveState(key, st); return; }
   // Just handed off: a follow-up question in the old session is not nagged again until it grows.
@@ -146,6 +151,10 @@ function onPreToolUse(inp, cfg, isAuto) {
       return out({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: `autosplit continuation of chain ${c.id}` } });
     }
   }
+  // Own chain only: the note says it, this refuses it.
+  if (L.touchesOtherChains(inp.tool_input) && !L.loadState(inp.session_id).ownerNamedChains) {
+    return out({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: L.OWN_CHAIN_RULE } });
+  }
   if (st.level !== 'hard' || inp.permission_mode === 'plan') return;
   if (allowedWhenHard(inp, sub)) return;
   const why = sub ? subText(st.lastCtx || 0) : hardText(st.lastCtx || 0, cfg.hardTokens, L.handoffPath(inp.session_id), true);
@@ -157,9 +166,18 @@ function onStop(inp, cfg, isAuto) {
   const st = L.loadState(key);
   if (isAuto && inp.transcript_path) st.transcript = inp.transcript_path; // the conductor reads it for visible runs
   if (inp.permission_mode === 'plan') return;
+  // `autosplit.js done` ran after the owner's last prompt: the session says it is finished, so what it left running in the
+  // background is not waited for (measured 2026-11-09: a forgotten local web server held a finished session's handoff, and
+  // its chain, until the owner typed 52 min later).
+  const declared = L.declaredDone(st);
   const bg = (inp.background_tasks || []).filter((t) => !t.status || t.status === 'running' || t.status === 'pending');
-  if (bg.length) { st.bgAtStop = Date.now(); L.saveState(key, st); return; } // the notification turn hands over later
-  if ((inp.session_crons || []).length && !isAuto) {
+  if (bg.length && !declared) { // the notification turn hands over later; if it never comes, a recovery chain does
+    st.bgAtStop = Date.now();
+    if (!isAuto && st.armedAt) queueRecovery(inp, st, cfg);
+    L.saveState(key, st);
+    return;
+  }
+  if ((inp.session_crons || []).length && !isAuto && !declared) {
     if (st.armedAt && !st.cronLogged) { L.log('hook', `skip ${key}: session has crons`); st.cronLogged = true; L.saveState(key, st); }
     return;
   }
@@ -167,31 +185,52 @@ function onStop(inp, cfg, isAuto) {
   if (closeAsk) return out({ decision: 'block', reason: closeAsk });
   const waiting = bridgeWaiting(st, inp.session_id);
   if (waiting) return onBridgeWaiting(inp, st, waiting, cfg);
-  const need = isAuto || (st.armedAt && (st.toolsSinceHandoff || 0) > 0);
+  // A handover in the chat starts nothing by itself.
+  const chatHandover = !isAuto && !st.armedAt && !st.noSplit && (st.toolsSinceHandoff || 0) > 0 && L.looksLikeHandover(inp.last_assistant_message);
+  if (chatHandover) { st.armedAt = Date.now(); L.log('hook', `armed ${key} by a chat handover at ctx ${st.lastCtx}`); }
+  const need = isAuto || declared || (st.armedAt && (st.toolsSinceHandoff || 0) > 0);
   if (!need) return;
-  const since = isAuto ? isAuto.since : st.armedAt;
+  const since = isAuto ? isAuto.since : (st.armedAt || 0);
   const r = L.readHandoff(inp.session_id);
   const file = L.handoffPath(inp.session_id);
   let errors = !r ? ['the file does not exist yet'] : r.errors;
   if (r && !errors.length && r.mtime + 2000 < since) errors = ['the file is from an earlier handoff; write it again for the work since then'];
+  if (chatHandover && errors.length) errors = [`your message holds a chat handover, which starts nothing: only this file starts the next session. Use status "continue" when it names a next task that does not wait on ${O}`, ...errors];
   if (!errors.length) {
     st.handedOffAt = Date.now();
+    st.releasedAt = declared ? st.handedOffAt : null; // read by the wrapper / conductor: close now, start the next at once
+    st.doneAt = null; st.waitAsked = null; // the next handoff of this session may be asked about its wait again
     st.handoffCtx = st.lastCtx || 0;
     st.armedAt = null; st.toolsSinceHandoff = 0; st.stopBlocks = 0; st.lastNudgeCtx = st.lastCtx; st.level = 'ok';
     st.lastAssistantMessage = String(inp.last_assistant_message || '').slice(0, 4000);
-    let msg = null, reply = null;
+    let msg = null, reply = null, c = null;
     // A handoff that already names its continuation is closed: queueing it again would run a second worker on one checkout.
     const closed = !isAuto && typeof r.h.continued_in === 'string' && /^session_\w+$/.test(r.h.continued_in.trim());
+    if (!isAuto && (closed || r.h.status !== 'continue')) cancelRecovery(st);
     if (closed) msg = `[autosplit] This handoff already continues in ${r.h.continued_in.trim()}; nothing new queued.`;
     else if (isAuto && isAuto.kind === 'bridge') reply = bridgeAdvance(inp, st, r.h, cfg, isAuto);
     else if (!isAuto) {
-      const c = queueChain(inp, st, r.h, cfg);
+      c = queueChain(inp, st, r.h, cfg);
+      // RD2 (2026-12-08): "will continue automatically" while another chain held the folder read as a dead chain for up to 99 min.
+      const held = c && !L.isBridge(c) ? folderHeld(c, cfg) : '';
       if (L.isBridge(c)) reply = { decision: 'block', reason: bridgeAsk(c, cfg, file, true) };
-      else if (c && c.host) msg = `[autosplit] Handoff accepted: this session closes in ~${cfg.wrapGraceSeconds} s and "${c.queue[0].title}" continues in a fresh session in this terminal (chain ${c.id}). Type anything to keep talking here instead.`;
-      else if (c && !require('./conductor').folderTrusted(c.cwd)) msg = `[autosplit] Handoff saved, but chain ${c.id} will NOT start by itself: ${c.cwd} is not trusted for interactive sessions. Open Claude Code there once (claude), accept the prompt, then: ${CONTROL} retry ${c.id}`;
-      else if (c) msg = `[autosplit] Handoff accepted: chain ${c.id} will continue "${c.queue[0].title}" automatically in ${c.cwd}. Status: ${CONTROL} status`;
+      else if (c && c.host) msg = `[autosplit] Handoff accepted: this session closes in ~${declared ? cfg.releaseGraceSeconds : cfg.wrapGraceSeconds} s and "${c.queue[0].title}" continues in a fresh session in this terminal (chain ${c.id}).${held} Type anything to keep talking here instead.`;
+      else if (c && !cfg.autoTrustFolders && !require('./conductor').folderTrusted(c.cwd, c.configDir)) msg = `[autosplit] Handoff saved, but chain ${c.id} will NOT start by itself: ${c.cwd} is not trusted for interactive sessions. Open Claude Code there once (claude), accept the prompt, then: ${CONTROL} retry ${c.id}`;
+      else if (c) msg = `[autosplit] Handoff accepted: chain ${c.id} will continue "${c.queue[0].title}" automatically in ${c.cwd}.${held} Status: ${CONTROL} status`;
       else msg = `[autosplit] Handoff accepted (status ${r.h.status}); nothing to continue.`;
     }
+    // A plain session (no wrapper, not a conductor run) that ran `done` is closed by closer.js once its continuation started.
+    if (declared && !isAuto && c && !c.host && !L.isBridge(c) && st.claudePid) {
+      try {
+        // A phone chat archives itself first (pointerText); its process is ended only after closeGraceSeconds.
+        const grace = process.env.CLAUDE_CODE_ENVIRONMENT_KIND === 'bridge' ? String(cfg.phoneCloseGraceSeconds * 1000) : '0';
+        require('child_process').spawn(process.execPath, [path.join(__dirname, 'closer.js'), key, String(st.claudePid), c.id, grace], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+        L.log('hook', `${key}: closer started for pid ${st.claudePid} (chain ${c.id})`);
+      } catch (e) { L.log('hook', `${key}: closer did not start: ${e.message}`); }
+    }
+    // The owner reads the old chat on a phone, where a systemMessage does not show: the chat itself says where the work went.
+    const said = pointerText(r, st, cfg, isAuto, c, closed, reply);
+    if (said) { st.pointedAt = r.mtime; reply = { decision: 'block', reason: said }; }
     L.saveState(key, st);
     out(reply || (msg ? { systemMessage: msg } : null));
     return;
@@ -199,7 +238,7 @@ function onStop(inp, cfg, isAuto) {
   st.stopBlocks = (st.stopBlocks || 0) + 1;
   if (st.stopBlocks <= cfg.maxStopBlocks) {
     L.saveState(key, st);
-    out({ decision: 'block', reason: `[autosplit] Before ending: write the handoff file ${file} (${errors.join('; ')}). Schema: ${L.SCHEMA_TEXT}. Use status "done" if the goal is finished or "blocked" if only ${O} can unblock it. Then end your turn.` });
+    out({ decision: 'block', reason: `[autosplit] Before ending: write the handoff file ${file} (${errors.join('; ')}). Schema: ${L.SCHEMA_TEXT}. Use status "done" if the goal is finished or "blocked" if only ${O} can unblock it; a chain continues while work remains, so any item left in next means "continue". Then run ${CONTROL} done and end your turn.` });
     return;
   }
   L.log('hook', `gave up asking ${key} for a handoff after ${st.stopBlocks - 1} blocks: ${errors.join('; ')}`);
@@ -209,31 +248,110 @@ function onStop(inp, cfg, isAuto) {
   L.saveState(key, st);
 }
 
+// Past the limit with a background job at Stop, the handoff waits for the job's wake-up. 4 of 824 sessions never got one and
+// stayed armed for good, with nothing continuing. So a chain waits now, and starts only if the session stays silent past the
+// longest a background task can live. A handoff from the session replaces it (queueChain) or cancels it (cancelRecovery).
+function queueRecovery(inp, st, cfg) {
+  const mode = L.childPermissionMode(inp.permission_mode);
+  if (!mode) return;
+  const had = st.chainId ? L.loadChain(st.chainId) : null;
+  if (had && had.status === 'queued') return;
+  const goal = L.firstPrompt(inp.transcript_path) || `Continue the work in ${inp.cwd}`;
+  const cwd = process.env.CLAUDE_PROJECT_DIR || inp.cwd;
+  const prompt = `The session before this one passed the split limit while a background job ran, then never came back, so it wrote no handoff. Its transcript: ${inp.transcript_path}. Read only the end of it (it is large): what was being done, what the background job was, and its last message. Check git log and the folder. If the work is finished, or ${O} stopped it, write status "done" and say so. Otherwise carry the work on from where it stopped.`;
+  const c = { id: L.newChainId(), createdAt: Date.now(), origin: inp.session_id, originTranscript: inp.transcript_path, runs: [], stuck: 0, fallbacks: 0, errorRetries: 0, limitRetries: 0,
+    status: 'queued', recovery: true, goal, cwd, model: st.model || null, permissionMode: mode, configDir: L.sessionConfigDir(),
+    queue: [{ title: 'Carry on after a session that never came back', prompt, done_when: 'The work is carried on, or the handoff says why it is finished.' }],
+    summary: 'No handoff: the previous session stopped on a background job and stayed silent.', blocked: [], quietSince: inp.transcript_path,
+    terminal: require('./terminals').detect(process.env), host: null };
+  if (process.env.CLAUDE_CODE_ENVIRONMENT_KIND === 'bridge') c.handshake = require('./handshake').offer(inp.session_id);
+  L.saveChain(c);
+  st.chainId = c.id;
+  L.log('hook', `chain ${c.id} waits as recovery for ${inp.session_id} at ctx ${st.lastCtx}`);
+  ensureConductor(cfg);
+}
+
+function cancelRecovery(st) {
+  const c = st.chainId ? L.loadChain(st.chainId) : null;
+  if (!c || !c.recovery || c.status !== 'queued') return;
+  c.status = 'done'; c.reason = 'the session came back and handed off itself';
+  L.saveChain(c);
+  L.log('hook', `chain ${c.id}: recovery cancelled`);
+}
+
+// One more line from the old session, once per handoff, only where the owner reads it in the app. Not when the handoff starts nothing.
+function pointerText(r, st, cfg, isAuto, c, closed, reply) {
+  if (reply || closed || process.env.CLAUDE_CODE_ENVIRONMENT_KIND !== 'bridge' || st.pointedAt === r.mtime) return null;
+  if (r.h.status !== 'continue' || !r.h.next || !r.h.next[0]) return null;
+  if (isAuto ? isAuto.kind === 'bridge' : !c) return null; // a bridge run advances through bridgeAdvance; at its cap that means no block
+  if (c && !cfg.autoTrustFolders && !require('./conductor').folderTrusted(c.cwd, c.configDir)) return null;
+  const name = appName(r, c, isAuto, cfg);
+  // A conductor run's window is closed with /exit by its wrapper, which archives it in the app: one line is enough.
+  if (isAuto) return `[autosplit] Handoff accepted. ${O} reads this chat on a phone and cannot see the next session from here. End your turn now with exactly this line, no tool calls: Continuing in a new session in your app, named "${name}". This chat closes by itself.`;
+  // A plain phone chat: nothing on the PC can archive it in the app (seen: it said "closes by itself" and stayed
+  // open, so the continuation looked like it never started). It waits for the start in the background and archives itself.
+  return `[autosplit] Handoff accepted. ${O} reads this chat on a phone and cannot see the next session from here. Do exactly this: ` +
+    `1) start in the background (run_in_background true, timeout 7200000): ${CONTROL} wait-started ${c.id}  ` +
+    `2) end your turn with exactly this line: Continuing in a new session in your app, named "${name}". Later steps keep the name with a higher autosplit number; finished steps are archived. This chat closes once it has started.  ` +
+    `3) When that background command finishes: if its output starts with STARTED, call mcp__claude-code-remote__get_session with no session_id, then mcp__claude-code-remote__archive_session once with the id it returns (your own session; ToolSearch "select:mcp__claude-code-remote__get_session,mcp__claude-code-remote__archive_session" first if their schemas are not loaded). Archive no other session and write nothing after it. ` +
+    `If it starts with NOT STARTED or STILL WAITING, write that line to ${O} in plain words, with the retry command it gives, and end your turn; do not archive.`;
+}
+
+// The title the next session carries in the Claude app (conductor sessionName), not the bare task title.
+function appName(r, c, isAuto, cfg) {
+  const C = require('./conductor');
+  const chain = c || (isAuto ? L.loadChain(process.env.AUTOSPLIT_CHAIN) : null);
+  const n = chain ? new Set((chain.runs || []).map((x) => x.sid)).size + 1 : 1;
+  const cwd = r.h.cwd || (chain && chain.cwd) || process.cwd();
+  return C.sessionName({ cwd, queue: [{ title: r.h.next[0].title }] }, n, cfg).replace(/["\r\n]+/g, ' ');
+}
+
+// Safety net under validateHandoff: a handoff with work left in next is queued whatever its status says (owner 2026-11-05:
+// a chain continues while work remains). validateHandoff refuses such a file first; this covers one that got past it.
+function hasWork(h) { return Array.isArray(h.next) && h.next.length > 0; }
+
 function queueChain(inp, st, h, cfg) {
-  if (h.status !== 'continue') return null;
+  if (h.status !== 'continue' && !hasWork(h)) return null;
+  if (h.status !== 'continue') L.log('hook', `handoff from ${inp.session_id} says "${h.status}" with ${h.next.length} items in next: queued anyway (work remains)`);
   const mode = L.childPermissionMode(inp.permission_mode);
   if (!mode) return null;
   const cwd = h.cwd && fs.existsSync(h.cwd) ? h.cwd : (process.env.CLAUDE_PROJECT_DIR || inp.cwd);
   // The same session handing off again before its chain started: replace, do not duplicate.
   let c = st.chainId ? L.loadChain(st.chainId) : null;
   if (!c || c.status !== 'queued' || c.runs.length) {
-    c = { id: L.newChainId(), createdAt: Date.now(), origin: inp.session_id, originTranscript: inp.transcript_path, runs: [], reportedIn: [], stuck: 0, fallbacks: 0, errorRetries: 0, limitRetries: 0 };
+    c = { id: L.newChainId(), createdAt: Date.now(), origin: inp.session_id, originTranscript: inp.transcript_path, runs: [], stuck: 0, fallbacks: 0, errorRetries: 0, limitRetries: 0 };
   }
   Object.assign(c, {
-    status: 'queued', goal: h.goal, cwd, model: st.model || null, permissionMode: mode,
-    queue: h.next, summary: h.summary, blocked: L.blockedOf(h), quietSince: inp.transcript_path,
+    status: 'queued', recovery: false, goal: h.goal, cwd, model: st.model || null, permissionMode: mode, configDir: L.sessionConfigDir(),
+    queue: L.readyOrder(h.next, cfg), summary: h.summary, blocked: L.blockedOf(h), quietSince: inp.transcript_path,
     // The terminal this session runs in: a continuation without a wrapper opens there (terminals.js).
     terminal: require('./terminals').detect(process.env),
     // Started through `autosplit run`: that wrapper continues it in this same terminal.
     host: process.env.AUTOSPLIT_WRAP && process.env.AUTOSPLIT_WRAP_PID ? { wrap: process.env.AUTOSPLIT_WRAP, pid: Number(process.env.AUTOSPLIT_WRAP_PID), origin: true }
       // Started from the Claude app / phone: the continuation is another app session (create_session).
-      : process.env.CLAUDE_CODE_ENVIRONMENT_KIND === 'bridge' ? { bridge: null, n: 1, from: inp.session_id, asked: Date.now() } : null,
+      : process.env.CLAUDE_CODE_ENVIRONMENT_KIND === 'bridge' && L.appContinuations(cfg) && !L.waitsNow(h.next, cfg) ? { bridge: null, n: 1, from: inp.session_id, asked: Date.now() } : null,
   });
+  // The wait next[0] declares (conductor.waitHold reads these; no session runs meanwhile). Until 2026-11-11 only a
+  // handoff from one of the conductor's own sessions had its wait read, so a chain's first continuation started at once.
+  setWait(c);
+  if (process.env.CLAUDE_CODE_ENVIRONMENT_KIND === 'bridge' && !c.host) c.handshake = require('./handshake').offer(inp.session_id);
   L.saveChain(c);
   st.chainId = c.id;
   L.log('hook', `chain ${c.id} queued from ${inp.session_id}: ${h.next.length} items in ${cwd}${c.host ? ' (wrapper ' + c.host.wrap + ')' : ''}`);
   if (!c.host) ensureConductor(cfg);
   return c;
+}
+
+// ' It waits first: <why>.' when another chain holds the chain's folder (conductor.folderHold); '' otherwise or on any error.
+function folderHeld(c, cfg) {
+  try { const why = require('./conductor').folderHold(c, L.listChains(), cfg); return why ? ` It waits first: chain ${c.id} ${why}.` : ''; } catch { return ''; }
+}
+
+function setWait(c) {
+  const wait = L.declaredWait(c.queue[0]);
+  c.notBefore = wait.notBefore > Date.now() ? wait.notBefore : null;
+  c.notBeforeWhy = c.notBefore ? 'the handoff says not before this time' : null;
+  c.waitFor = wait.job ? { job: wait.job, since: Date.now() } : null;
 }
 
 function ensureConductor(cfg) {
@@ -286,6 +404,17 @@ function onBridgeWaiting(inp, st, c, cfg) {
     const closes = c.host.prev && cfg.closePreviousAfterSeconds != null ? ` This session gets closed in about ${cfg.closePreviousAfterSeconds} s or more; type anything to keep it open.` : '';
     return out({ systemMessage: `[autosplit] Chain ${c.id} continues in app session ${id}: "${(c.queue[0] || {}).title}".${closes}` });
   }
+  // The service refuses create_session at lineage depth 8 while a chain allows 16. A session the conductor starts has no parent, so the work goes on there, in a terminal.
+  // The same for the server's needs_approval: nobody gets asked, the chain does not stop.
+  if (id === 'none' && /lineage depth|requires approval/i.test(String(r.h.continue_error))) {
+    c.host = null; c.status = 'queued';
+    c.handshake = require('./handshake').offer(inp.session_id);
+    L.saveChain(c);
+    st.bridgeBlocks = 0; L.saveState(inp.session_id, st);
+    L.log('hook', `chain ${c.id} could not use create_session: continues through the conductor`);
+    ensureConductor(cfg);
+    return out({ systemMessage: `[autosplit] Chain ${c.id} could not start an app session: it continues in a terminal session.` });
+  }
   if (id === 'none' || (st.bridgeBlocks || 0) >= cfg.maxStopBlocks) {
     const why = id === 'none' ? `create_session failed: ${String(r.h.continue_error || 'no reason given').slice(0, 300)}` : `create_session was not called after ${st.bridgeBlocks} reminders`;
     require('./conductor').finish(c, 'blocked', why);
@@ -309,10 +438,20 @@ function bridgeAdvance(inp, st, h, cfg, auto) {
   c.blocked = L.blockedOf(h);
   if (h.cwd && fs.existsSync(h.cwd)) c.cwd = h.cwd;
   const C = require('./conductor');
-  if (h.status !== 'continue') { C.finish(c, h.status); return null; }
+  if (h.status !== 'continue' && !hasWork(h)) { C.finish(c, h.status); return null; }
+  if (h.status !== 'continue') L.log('hook', `chain ${c.id}: handoff says "${h.status}" with ${h.next.length} items in next: continuing anyway (work remains)`);
   if (auto.n + 1 > cfg.maxSessionsPerChain) { C.finish(c, 'capped', `${cfg.maxSessionsPerChain} sessions`); return null; }
-  c.queue = h.next;
+  c.queue = L.readyOrder(h.next, cfg);
   c.status = 'queued';
+  setWait(c);
+  // Nothing is ready: an app session would only sit and wait, so the conductor waits and starts the next one (CK8).
+  if (!L.appContinuations(cfg) || L.waitsNow(c.queue, cfg)) {
+    c.host = null;
+    c.handshake = require('./handshake').offer(inp.session_id);
+    L.saveChain(c);
+    ensureConductor(cfg);
+    return null;
+  }
   c.host = { bridge: null, n: auto.n + 1, from: inp.session_id, asked: Date.now() };
   L.saveChain(c);
   st.chainId = c.id;
@@ -379,61 +518,56 @@ function claimContinuation(inp, st) {
   if (run) run.local = inp.session_id;
   L.saveChain(c);
   st.auto = { chain: c.id, n, startedAt: Date.now() };
-  st.promptSeen = true;
   L.saveState(inp.session_id, st);
   L.log('hook', `${inp.session_id} is continuation ${n} of chain ${c.id}`);
   return `[autosplit] You are automatic continuation ${n} of chain ${c.id}. Your handoff file is ${L.handoffPath(inp.session_id)}; write it before you end, every time.`;
 }
 
-// Results of finished chains reach the owner through their next sessions (twice at most per chain).
-function reportText(sessionId) {
-  const lines = [];
-  for (const c of L.listChains()) {
-    if (!['done', 'blocked', 'failed', 'stuck', 'capped', 'stopped'].includes(c.status)) continue;
-    c.reportedIn = c.reportedIn || [];
-    if (c.reportedIn.length >= 2 || c.reportedIn.includes(sessionId)) continue;
-    if (Date.now() - (c.updatedAt || 0) > 7 * 86400e3) continue;
-    c.reportedIn.push(sessionId);
-    L.saveChain(c);
-    const b = (c.blocked || []).length ? ` Needs ${O}: ${c.blocked.join(' | ')}` : '';
-    lines.push(`- ${c.id} in ${c.cwd}: ${c.status.toUpperCase()} after ${c.runs.length} session(s). ${String(c.summary || '').slice(0, 400)}${c.reason ? ' (' + c.reason + ')' : ''}${b}`);
-  }
-  if (!lines.length) return null;
-  return `[autosplit] Automatic continuations finished since ${O} last looked. If this session is a conversation with ${O}, tell them in two or three lines at the start of your first reply; if this is an automated job, ignore this note.\n` + lines.join('\n');
+// The handshake (handshake.js): a continuation closes the session before it; a person typing in that session keeps it open.
+// Before the isAuto branch, because every session the conductor starts is automatic: below it, this never ran on the route it is for.
+function handshakeOnPrompt(inp) {
+  const st = L.loadState(inp.session_id);
+  const run = envChainRun(inp.session_id); // an inherited identity must not accept (and so archive) on someone else's behalf
+  const id = (run && run.id) || st.chainId || (st.auto && st.auto.chain);
+  const c = id && L.loadChain(id);
+  const h = c && c.handshake;
+  if (!h || h.closedAt || h.keptAt) return;
+  if (h.local === inp.session_id) { h.keptAt = Date.now(); L.saveChain(c); return; }
+  if (process.env.AUTOSPLIT_HANDSHAKE && h.nonce === process.env.AUTOSPLIT_HANDSHAKE) require('./handshake').acceptLater(c.id, h.nonce);
 }
 
 function onUserPromptSubmit(inp, cfg, isAuto) {
+  handshakeOnPrompt(inp);
+  if (typeof inp.prompt === 'string' && inp.prompt.startsWith('[autosplit: no split]')) {
+    const st = L.loadState(inp.session_id); st.noSplit = true; L.saveState(inp.session_id, st);
+  }
+  if (L.ownerNamesChains(inp.prompt)) {
+    const st = L.loadState(inp.session_id); st.ownerNamedChains = true; L.saveState(inp.session_id, st);
+  }
+  const typed = !L.isNotification(inp.prompt); // a background task's notification is not the owner typing
   if (isAuto) {
     // Visible runs: a second prompt in one run means the owner typed into it (conductor: takeover).
     const st = L.loadState(inp.session_id);
-    st.prompts = [...(st.prompts || []), Date.now()].slice(-20);
+    if (typed) st.prompts = [...(st.prompts || []), Date.now()].slice(-20);
     if (inp.transcript_path) st.transcript = inp.transcript_path;
     L.saveState(inp.session_id, st);
     return;
   }
   const st = L.loadState(inp.session_id);
-  if (process.env.AUTOSPLIT_WRAP) { // the wrapper waits only while nobody types after the handoff
+  if (process.env.AUTOSPLIT_WRAP && typed) { // the wrapper waits only while nobody types after the handoff
     st.prompts = [...(st.prompts || []), Date.now()].slice(-20);
     if (inp.transcript_path) st.transcript = inp.transcript_path;
     L.saveState(inp.session_id, st);
   }
   const claimed = claimContinuation(inp, st);
   if (claimed) return out({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: claimed } });
+  // Only this session's own chain from here on. 
+  // Results of other chains are read with `autosplit.js status`, never injected into a session.
   const parts = [];
-  if (!st.promptSeen) {
-    st.promptSeen = true;
-    L.saveState(inp.session_id, st);
-    const r = reportText(inp.session_id);
-    if (r) parts.push(r);
-    const here = L.normDir(process.env.CLAUDE_PROJECT_DIR || inp.cwd || '.');
-    for (const c of L.listChains()) {
-      if (c.status === 'running' && c.origin !== inp.session_id && L.normDir(c.cwd) === here) parts.push(`[autosplit] An automatic continuation (chain ${c.id}) is working in this folder right now on "${(c.queue[0] || {}).title}". Avoid editing the same files; commit with pathspecs only.`);
-    }
-  }
   if (st.chainId) {
     const c = L.loadChain(st.chainId);
     const prev = c && c.host && c.host.prev;
-    if (prev && prev.local === inp.session_id && !prev.closedAt && !prev.keptAt) { // someone is using it: it is not idle
+    if (typed && prev && prev.local === inp.session_id && !prev.closedAt && !prev.keptAt) { // someone is using it: it is not idle
       prev.keptAt = Date.now();
       L.saveChain(c);
       L.log('hook', `chain ${c.id}: ${inp.session_id} got a new prompt, its continuation will not close it`);
@@ -453,6 +587,8 @@ function onSessionStart(inp, cfg, isAuto) {
   }
   // Self-heal after a reboot: a queued chain with no live conductor gets one.
   if (L.listChains().some((c) => (c.status === 'queued' || c.status === 'running') && !L.isBridge(c))) ensureConductor(cfg);
+  // Every session, every source (startup, resume, compact, clear): a compaction must not lose it.
+  out({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: L.OWN_CHAIN_RULE } });
 }
 
 // Old per-session files: state 14 days, handoffs/runs/chains 30 days (finished chains only).
@@ -471,8 +607,17 @@ function prune() {
 
 // An automatic continuation: started by the conductor (env), or an app session that claimed its
 // chain (state). null = a session someone is working in.
+// AUTOSPLIT_CHAIN alone proves nothing: measured 2026-11-11, the Remote Control server was started from inside a conductor
+// run and every app session it served inherited that run's chain identity (handoffs queued nothing; test LK1). The conductor
+// gives each run its session id (--session-id), so a session is a run only if its chain lists it.
+function envChainRun(sessionId) {
+  const id = process.env.AUTOSPLIT_CHAIN;
+  const c = id && L.loadChain(id);
+  return c && Array.isArray(c.runs) && c.runs.some((r) => r && r.sid === sessionId) ? c : null;
+}
+
 function autoOf(inp) {
-  if (process.env.AUTOSPLIT_CHAIN) return { kind: 'conductor', since: Number(process.env.AUTOSPLIT_RUN_STARTED || 0) };
+  if (envChainRun(inp.session_id)) return { kind: 'conductor', since: Number(process.env.AUTOSPLIT_RUN_STARTED || 0) };
   const a = L.loadState(inp.session_id).auto;
   return a ? { kind: 'bridge', since: a.startedAt, chain: a.chain, n: a.n } : null;
 }

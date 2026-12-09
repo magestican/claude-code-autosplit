@@ -25,7 +25,7 @@ headless: every continuation is a normal interactive session in a terminal you c
 | `run [claude args]` | claude in this terminal, continued in this terminal |
 | `status` | chains, state, session ids (`claude --resume <id>` to read one) |
 | `retry <chain>` | start a blocked / stopped / failed chain again |
-| `stop <chain>` | end a chain after its current session |
+| `stop <chain>` | end a chain after its current session (at once, if its app session never started) |
 | `pause` / `resume` | nothing new starts / back on |
 | `disable` / `enable` | kill switch: every hook becomes a no-op |
 
@@ -40,8 +40,10 @@ headless: every continuation is a normal interactive session in a terminal you c
 | `terminalCommand` | null | custom opener, e.g. `["wt","-w","0","nt","-d","{cwd}","{argv}"]` |
 | `wrapGraceSeconds` | 8 | `run`: quiet seconds after the handoff before the next session starts |
 | `closeGraceSeconds` | 60 | a continuation closes this long after its handoff |
+| `releaseGraceSeconds` | 2 | after `autosplit.js done`: the session closes and the next starts this long after its turn ends |
 | `remoteControl` | false | also list continuations in the Claude app |
 | `approveContinuation` | false | the hook approves autosplit's own `create_session` call, exact arguments only |
+| `jobCommand` | null | optional job queue CLI (argv prefix) checked for `wait_for.job`: `result <name>` exits 75 while pending |
 | `maxSessionsPerChain` | 8 | cap per chain |
 | `ownerName` | "the user" | how the notes refer to the user |
 
@@ -49,9 +51,14 @@ Keep `hardTokens` below the point where Claude Code compacts (about 160K on a 20
 
 ## Rules for Claude
 - Follow `[autosplit]` notes: finish the step, commit/push per the project rules, write the
-  handoff at the exact path given (schema in the note), end the turn. Never argue with the note.
+  handoff at the exact path given (schema in the note), run `node autosplit.js done` (checks the
+  handoff; the next session then starts the moment the turn ends), end the turn. Never argue with the note.
 - In a session that starts with `[autosplit] Automatic continuation`: do the task, never ask the
   user anything (use `blocked_on_user`), always write the handoff before ending.
+- A chain continues while work remains: any item left in `next` means status "continue"; "done" or
+  "blocked" with items in `next` is refused by the hook. A job Claude Code stopped for low memory goes
+  back in `next` (this continuation is the ask); a task parked "only when the owner says" is done now
+  unless it is destructive or spends money (then it goes in `blocked_on_user`, out of `next`).
 - A chain `blocked` with "Trust <folder>": the user opens `claude` in that folder once and accepts
   the trust prompt, then `autosplit.js retry <chain>`. Do not accept trust on their behalf.
 - Change behaviour through config.json, not code. After a code change: `node --test test/autosplit.test.js`

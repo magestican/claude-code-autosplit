@@ -12,13 +12,32 @@ const HOOK = path.join(ROOT, 'hook.js');
 const CONDUCTOR = path.join(ROOT, 'conductor.js');
 const FAKE = path.join(ROOT, 'fixtures', 'fake-claude.js');
 
+// Every temp folder a test makes is removed when this test process ends. Before this (2026-11-06) nothing removed them:
+// 5,865 autosplit-test-* and 66 autosplit-preflight-* folders sat in TEMP, and C: reached 0 bytes free on 2026-11-05.
+// AUTOSPLIT_KEEP_TEST_HOMES=1 keeps them for a look. A folder a still-running child holds open
+// (Windows EBUSY) is skipped, never a crash: the suite's verdict does not depend on the cleanup.
+const TEMP_DIRS = [];
+function tmpDir(prefix) {
+  // realpath: os.tmpdir() can be the 8.3 short form (such as USERNA~1), while git and Claude Code report the long one,
+  // so a key built from it never matches (TR2 was red for that reason alone, 2026-11-24).
+  const d = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  TEMP_DIRS.push(d);
+  return d;
+}
+process.on('exit', () => {
+  if (process.env.AUTOSPLIT_KEEP_TEST_HOMES) return;
+  for (const d of TEMP_DIRS) { try { fs.rmSync(d, { recursive: true, force: true, maxRetries: 3 }); } catch {} }
+});
 function mkHome(cfg = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'autosplit-test-'));
+  const home = tmpDir('autosplit-test-');
   for (const d of ['state', 'handoffs', 'chains', 'runs', 'logs']) fs.mkdirSync(path.join(home, d));
   // launchMode headless here: the C tests cover the chain logic; the V tests cover visible windows.
-  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ quietSeconds: 0, idleExitMinutes: 0.02, launchMode: 'headless', ...cfg }));
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ quietSeconds: 0, idleExitMinutes: 0.02, launchMode: 'headless', launchGapSeconds: 0, exitGraceSeconds: null, ...cfg }));
   return home;
 }
+// lib.js reads its config once, at the first require in this process: give it a test home of its own, never the real
+// ~/.claude/autosplit (whose ownerName and chains would leak into the in-process tests).
+process.env.AUTOSPLIT_HOME = mkHome({ ownerName: 'Alex' });
 function usageLine(ctx, extra = {}) {
   return JSON.stringify({ type: 'assistant', isSidechain: false, timestamp: new Date().toISOString(), message: { id: 'm' + Math.random(), model: 'claude-opus-5-5', role: 'assistant', content: [], usage: { input_tokens: 1, cache_read_input_tokens: ctx - 1, cache_creation_input_tokens: 0, output_tokens: 10 } }, ...extra });
 }
@@ -29,7 +48,12 @@ function mkTranscript(dir, ctxs, name = 'sess.jsonl') {
   return f;
 }
 function hook(home, input, env = {}) {
-  const r = spawnSync(process.execPath, [HOOK], { input: typeof input === 'string' ? input : JSON.stringify(input), env: { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_NO_CONDUCTOR: '1', AUTOSPLIT_CHAIN: '', CLAUDE_CODE_ENVIRONMENT_KIND: '', ...env }, encoding: 'utf8' });
+  // Folder trust comes from the test's own file, never the machine's ~/.claude.json (2026-11-11: H30 and PT1 were green
+  // only because the real file held the home folder under a backslash key that folderTrusted wrongly counted). The test
+  // folder is trusted unless a test passes its own AUTOSPLIT_CLAUDE_JSON.
+  const trust = path.join(home, 'hook-trust.json');
+  if (!fs.existsSync(trust)) fs.writeFileSync(trust, JSON.stringify({ projects: { [home.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true } } }));
+  const r = spawnSync(process.execPath, [HOOK], { input: typeof input === 'string' ? input : JSON.stringify(input), env: { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_NO_CONDUCTOR: '1', AUTOSPLIT_CHAIN: '', CLAUDE_CODE_ENVIRONMENT_KIND: '', AUTOSPLIT_CLAUDE_JSON: trust, ...env }, encoding: 'utf8' });
   assert.strictEqual(r.status, 0, 'hook must always exit 0: ' + r.stderr);
   const errLog = path.join(home, 'logs', 'hook-errors.log');
   assert.ok(!fs.existsSync(errLog), 'hook hit an internal error (it fails open, so only this log shows it): ' + (fs.existsSync(errLog) && fs.readFileSync(errLog, 'utf8')));
@@ -40,6 +64,8 @@ const stop = (home, t, extra = {}, env) => hook(home, { hook_event_name: 'Stop',
 const addCtx = (t, ctx) => fs.appendFileSync(t, usageLine(ctx) + '\n');
 const goodHandoff = (cwd, extra = {}) => ({ status: 'continue', goal: 'Build the level editor the user asked for', cwd, summary: 'did step 1, commit abc1234', next: [{ title: 'Step 2', prompt: 'Do step 2: edit src/x.js, test with node --test', done_when: 'tests green' }], blocked_on_user: [], ...extra });
 const writeHandoff = (home, sid, h) => fs.writeFileSync(path.join(home, 'handoffs', sid + '.json'), JSON.stringify(h));
+// A chain whose conductor started session `sid` (the conductor gives every run its id with --session-id).
+const ownRun = (home, id, sid) => { fs.mkdirSync(path.join(home, 'chains'), { recursive: true }); fs.writeFileSync(path.join(home, 'chains', id + '.json'), JSON.stringify({ id, status: 'running', queue: [], runs: [{ n: 1, sid }] })); };
 const chains = (home) => fs.readdirSync(path.join(home, 'chains')).map((f) => JSON.parse(fs.readFileSync(path.join(home, 'chains', f), 'utf8')));
 
 // ---------------------------------------------------------------- hook: measuring + nudging
@@ -91,6 +117,7 @@ test('H14b missing transcript: silent', () => {
 test('H16 ceiling stops only auto sessions; interactive sessions keep getting blocks', () => {
   const home = mkHome(); const t = mkTranscript(home, [60000, 370000]);
   assert.strictEqual(post(home, t).decision, 'block');
+  ownRun(home, 'c1', 'S2');
   const r = hook(home, { hook_event_name: 'PostToolUse', session_id: 'S2', transcript_path: t, cwd: home, permission_mode: 'auto' }, { AUTOSPLIT_CHAIN: 'c1' });
   assert.strictEqual(r.continue, false);
 });
@@ -118,6 +145,48 @@ test('H8 armed without a handoff: asked twice, then let go (no loop)', () => {
   assert.strictEqual(stop(home, t, { stop_hook_active: true }).decision, 'block');
   assert.strictEqual(stop(home, t, { stop_hook_active: true }), null);
   assert.strictEqual(stop(home, t), null, 'disarmed after giving up');
+});
+// Measured: a session ended at ~120K
+// with a copy-paste handover in the chat; Stop returned silently because it was never armed, so nothing started.
+const CHAT_HANDOVER = 'Done.\n\n```\nProject: C:\\x (main, HEAD abc1234)\nRead first: docs/BACKLOG.md\nDONE: step 1\nNOT DONE: step 2\nNext: step 2\nGate: npm run gate\n```\n';
+test('HO1 a chat handover below the limit asks for the handoff, and that handoff queues the chain', () => {
+  const home = mkHome(); const t = mkTranscript(home, [60000, 100000]);
+  post(home, t);
+  const r = stop(home, t, { last_assistant_message: CHAT_HANDOVER });
+  assert.strictEqual(r.decision, 'block');
+  assert.match(r.reason, /chat handover/);
+  assert.ok(r.reason.includes('S1.json'), 'names the handoff file');
+  post(home, t);
+  writeHandoff(home, 'S1', goodHandoff(home));
+  stop(home, t, { stop_hook_active: true, last_assistant_message: 'Handoff written.' });
+  assert.strictEqual(chains(home)[0].status, 'queued');
+});
+test('HO2 an ordinary message with a code block below the limit stays silent', () => {
+  const home = mkHome(); const t = mkTranscript(home, [60000, 100000]);
+  post(home, t);
+  const msg = 'Run this:\n\n```\ngit status\nnext: nothing\nnpm test\n```\nDone: yes, Project: x, Read first: y';
+  assert.strictEqual(stop(home, t, { last_assistant_message: msg }), null);
+});
+test('HO3 a handover with no tool call since the last handoff is not asked again, and giving up does not loop', () => {
+  const home = mkHome(); const t = mkTranscript(home, [60000, 100000]);
+  assert.strictEqual(stop(home, t, { last_assistant_message: CHAT_HANDOVER }), null, 'no tools yet');
+  post(home, t);
+  assert.strictEqual(stop(home, t, { last_assistant_message: CHAT_HANDOVER }).decision, 'block');
+  assert.strictEqual(stop(home, t, { stop_hook_active: true, last_assistant_message: CHAT_HANDOVER }).decision, 'block');
+  assert.strictEqual(stop(home, t, { stop_hook_active: true, last_assistant_message: CHAT_HANDOVER }), null);
+  assert.strictEqual(stop(home, t, { last_assistant_message: CHAT_HANDOVER }), null, 'disarmed after giving up');
+});
+test('HO3b a handover repeated with no tool call does not arm the session for its later work', () => {
+  const home = mkHome(); const t = mkTranscript(home, [60000, 100000]);
+  assert.strictEqual(stop(home, t, { last_assistant_message: CHAT_HANDOVER }), null);
+  post(home, t);
+  assert.strictEqual(stop(home, t, { last_assistant_message: 'Fixed the typo.' }), null);
+});
+test('HO4 a no-split session is not asked', () => {
+  const home = mkHome(); const t = mkTranscript(home, [60000, 100000]);
+  hook(home, { hook_event_name: 'UserPromptSubmit', session_id: 'S1', transcript_path: t, cwd: home, permission_mode: 'auto', prompt: '[autosplit: no split] watch the game' });
+  post(home, t);
+  assert.strictEqual(stop(home, t, { last_assistant_message: CHAT_HANDOVER }), null);
 });
 test('H9c an untrusted folder: the message says the chain will not start, not that it will continue', () => {
   const home = mkHome(); const t = mkTranscript(home, [60000, 205000]);
@@ -177,10 +246,11 @@ test('H12 sessions with crons are left alone', () => {
 test('H13 auto sessions must always hand off; their handoff starts no new chain', () => {
   const home = mkHome(); const t = mkTranscript(home, [60000, 90000]);
   const env = { AUTOSPLIT_CHAIN: 'c1', AUTOSPLIT_RUN_STARTED: String(Date.now() - 1000) };
+  ownRun(home, 'c1', 'S1');
   assert.strictEqual(stop(home, t, {}, env).decision, 'block');
   writeHandoff(home, 'S1', goodHandoff(home));
   assert.strictEqual(stop(home, t, {}, env), null);
-  assert.strictEqual(chains(home).length, 0);
+  assert.strictEqual(chains(home).filter((c) => c.id !== 'c1').length, 0);
 });
 test('H15 status done or blocked: accepted, nothing queued', () => {
   const home = mkHome(); const t = mkTranscript(home, [60000, 205000]);
@@ -205,15 +275,44 @@ test('H19 permission modes: never widened; plan never continues', () => {
   assert.strictEqual(L.childPermissionMode('plan'), null);
   assert.strictEqual(L.childPermissionMode('weird'), null);
 });
-test('H17 results reach the next two interactive sessions, once each', () => {
+test('H17 a new session hears nothing about a chain that finished elsewhere', () => {
   const home = mkHome();
-  fs.writeFileSync(path.join(home, 'chains', 'c1.json'), JSON.stringify({ id: 'c1', status: 'done', cwd: 'C:/x', runs: [{}], summary: 'all done', blocked: ['pick a colour'], reportedIn: [], createdAt: 1, updatedAt: Date.now() }));
-  const ups = (sid, env) => hook(home, { hook_event_name: 'UserPromptSubmit', session_id: sid, transcript_path: 'x', cwd: home, prompt: 'hi' }, env);
-  assert.strictEqual(ups('A', { AUTOSPLIT_CHAIN: 'c9' }), null, 'auto sessions do not consume reports');
-  assert.match(ups('A').hookSpecificOutput.additionalContext, /c1 .*DONE.*pick a colour/s);
-  assert.strictEqual(ups('A'), null, 'once per session');
-  assert.ok(ups('B'));
-  assert.strictEqual(ups('C'), null, 'two sessions at most');
+  fs.writeFileSync(path.join(home, 'chains', 'c1.json'), JSON.stringify({ id: 'c1', status: 'done', cwd: 'C:/x', runs: [{}], summary: 'all done', blocked: ['pick a colour'], createdAt: 1, updatedAt: Date.now() }));
+  const ups = (sid) => hook(home, { hook_event_name: 'UserPromptSubmit', session_id: sid, transcript_path: 'x', cwd: home, prompt: 'hi' });
+  assert.strictEqual(ups('A'), null);
+  assert.strictEqual(ups('B'), null);
+});
+test('H17b every session start, also after a compaction, carries the own-chain rule and names no other chain', () => {
+  const home = mkHome();
+  fs.writeFileSync(path.join(home, 'chains', 'c1.json'), JSON.stringify({ id: 'c1', status: 'queued', launchHold: true, host: {}, cwd: 'C:/x', runs: [], queue: [{ title: 'SECRET-TITLE' }], createdAt: 1, updatedAt: Date.now() }));
+  for (const source of ['startup', 'resume', 'compact', 'clear']) {
+    const r = hook(home, { hook_event_name: 'SessionStart', session_id: 'A', source, cwd: home }, { AUTOSPLIT_NO_CONDUCTOR: '1' });
+    const text = r.hookSpecificOutput.additionalContext;
+    assert.match(text, /only one that exists for you/);
+    assert.doesNotMatch(text, /c1|SECRET-TITLE/);
+  }
+});
+test('H17c a session may not read or act on chains until the owner names them; its own continuation prompt does not count', () => {
+  const home = mkHome();
+  const pre = (sid, tool_input, tool_name = 'Bash') => hook(home, { hook_event_name: 'PreToolUse', session_id: sid, tool_name, tool_input, cwd: home });
+  const denied = (r) => r && r.hookSpecificOutput.permissionDecision === 'deny';
+  const ups = (sid, prompt) => hook(home, { hook_event_name: 'UserPromptSubmit', session_id: sid, transcript_path: 'x', cwd: home, prompt });
+  for (const command of ['node autosplit.js status', 'node "C:/tools/autosplit/autosplit.js" stop c1', 'node autosplit.js retry c1', 'cat ~/.claude/autosplit/STATUS.md']) {
+    assert.ok(denied(pre('A', { command })), command);
+  }
+  assert.ok(denied(pre('A', { file_path: 'D:\\x\\.claude\\autosplit\\chains\\c1.json' }, 'Read')));
+  assert.ok(denied(pre('A', { pattern: '*.json', path: 'C:/Users/x/.claude/autosplit/chains' }, 'Glob')));
+  assert.strictEqual(pre('A', { command: 'git status' }), null);
+  assert.strictEqual(pre('A', { command: 'node --test test/' }), null);
+  assert.strictEqual(pre('A', { file_path: 'C:/Users/x/.claude/autosplit/handoffs/A.json' }, 'Write'), null);
+  ups('A', 'make the game prettier');
+  assert.ok(denied(pre('A', { command: 'node autosplit.js status' })), 'a prompt not about chains opens nothing');
+  ups('A', '[autosplit] Automatic continuation: chain c9, goal: fix the auto splitter');
+  assert.ok(denied(pre('A', { command: 'node autosplit.js status' })), 'its own continuation prompt opens nothing');
+  ups('A', 'what is the auto split doing?');
+  assert.strictEqual(pre('A', { command: 'node autosplit.js status' }), null);
+  ups('B', 'stop that chain');
+  assert.strictEqual(pre('B', { command: 'node autosplit.js stop c1' }), null);
 });
 
 // ---------------------------------------------------------------- conductor
@@ -232,7 +331,7 @@ function seedChain(home, cwd, extra = {}) {
 }
 // The conductor inherits the markers of the (bridge) session whose hook started it; children must not.
 const PARENT_MARKERS = { CLAUDECODE: '1', CLAUDE_CODE_ENVIRONMENT_KIND: 'bridge', CLAUDE_CODE_WORKER_EPOCH: '1', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_PID: '123' };
-function conduct(home, plan, timeoutMs = 30000, until = null, extraEnv = { AUTOSPLIT_ALLOW_HEADLESS: '1' }) {
+function conduct(home, plan, timeoutMs = 120000, until = null, extraEnv = { AUTOSPLIT_ALLOW_HEADLESS: '1' }) {
   const planFile = path.join(home, 'plan.json'); fs.writeFileSync(planFile, JSON.stringify(plan));
   // Folder trust (the owner's to give): by default every test folder is trusted; V7 passes its own file.
   const trust = path.join(home, 'claude.json');
@@ -241,7 +340,8 @@ function conduct(home, plan, timeoutMs = 30000, until = null, extraEnv = { AUTOS
     const p = spawn(process.execPath, [CONDUCTOR], { env: { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_CLAUDE_BIN: FAKE, FAKE_PLAN: planFile, AUTOSPLIT_TICK_MS: '100', AUTOSPLIT_NO_WINDOW: '1', AUTOSPLIT_CLAUDE_JSON: trust, ...PARENT_MARKERS, ...extraEnv }, stdio: 'ignore' });
     // Wrappers this test's conductor started (recorded in its chain files) end with the test.
     const endWrappers = () => { for (const c of chains(home)) if (c.host && c.host.pid) { try { process.kill(c.host.pid); } catch {} } };
-    const timer = setTimeout(() => { p.kill(); endWrappers(); reject(new Error('conductor did not finish')); }, timeoutMs);
+    // The dump is taken BEFORE anything is ended: which pids still live is the evidence.
+    const timer = setTimeout(() => { const d = dump(home); p.kill(); endWrappers(); reject(new Error(`conductor did not finish in ${timeoutMs} ms\n${d}`)); }, timeoutMs);
     p.on('exit', () => { clearTimeout(timer); endWrappers(); resolve(); });
     if (until) {
       const iv = setInterval(() => { try { if (until()) { clearInterval(iv); p.kill(); } } catch {} }, 100);
@@ -250,7 +350,23 @@ function conduct(home, plan, timeoutMs = 30000, until = null, extraEnv = { AUTOS
   });
 }
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-const VIS = { launchMode: 'visible', closeGraceSeconds: 0.3, remoteControl: true };
+// What a failed conductor test needs to explain itself: the test home's logs, its chain files, what the fake sessions
+// recorded and which of the pids on file are still alive. Goes into the assertion message; the home itself is removed.
+function dump(home) {
+  const read = (f) => { try { return fs.readFileSync(path.join(home, f), 'utf8').trim(); } catch (e) { return `(${e.code || e.message})`; } };
+  const out = [`--- test home ${home} at ${new Date().toISOString()}, loadavg n/a on Windows, free mem ${Math.round(os.freemem() / 2 ** 20)} MB`];
+  for (const f of ['logs/conductor.log', 'logs/wrap.log', 'logs/hook-errors.log', 'fake-calls.jsonl']) out.push(`--- ${f}`, read(f));
+  let cs = []; try { cs = chains(home); } catch {}
+  for (const c of cs) {
+    const pids = [...(c.runs || []).map((r) => r.pid), c.host && c.host.pid].filter(Boolean);
+    out.push(`--- chain ${c.id} (pids alive: ${pids.map((p) => `${p}=${alive(p)}`).join(' ') || 'none on file'})`, JSON.stringify(c, null, 1));
+  }
+  let st = []; try { st = fs.readdirSync(path.join(home, 'state')); } catch {}
+  for (const f of st) out.push(`--- state/${f}`, read(path.join('state', f)));
+  return out.join('\n');
+}
+// Grace 2 s, not 0.3: a fake session's next step is a hook process of its own, and under load that took longer.
+const VIS = { launchMode: 'visible', closeGraceSeconds: 2, remoteControl: true };
 const calls = (home) => { try { return fs.readFileSync(path.join(home, 'fake-calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { return []; } };
 const one = (home, id) => JSON.parse(fs.readFileSync(path.join(home, 'chains', id + '.json'), 'utf8'));
 const H = (cwd, title, status = 'continue') => ({ status, goal: 'changed goal (must be ignored)', cwd, summary: 'did ' + title, next: status === 'continue' ? [{ title, prompt: 'Do ' + title + ' with every detail', done_when: 'x' }] : [] });
@@ -264,6 +380,7 @@ test('C1 continue -> done: fresh sessions, goal fixed, env clean, prompt via std
   assert.ok(k[0].args.includes('--session-id') && k[1].args.includes('--session-id'));
   assert.notStrictEqual(k[0].sid, k[1].sid);
   assert.match(k[1].prompt, /GOAL-TEXT/); assert.doesNotMatch(k[1].prompt, /changed goal/);
+  assert.match(k[1].prompt, /only one that exists for you/);
   assert.match(k[1].prompt, /YOUR TASK: T2/);
   assert.match(k[1].prompt, new RegExp(k[1].sid + '\\.json'));
   assert.strictEqual(k[0].env.CLAUDECODE, null, 'nested-session marker stripped');
@@ -271,11 +388,226 @@ test('C1 continue -> done: fresh sessions, goal fixed, env clean, prompt via std
   for (const flag of ['--permission-prompts', 'none', '--permission-mode', 'auto', '--model', 'claude-opus-5-5', '--output-format']) assert.ok(k[0].args.includes(flag), flag);
   assert.ok(!fs.existsSync(path.join(home, 'conductor.lock')), 'lock released on exit');
 });
-test('C2 no progress twice in a row: stuck', async () => {
-  const home = mkHome(); const id = seedChain(home, home);
+test('C2 no progress on the same task: the next start is delayed, and only maxStuck in a row end the chain', async () => {
+  // Measured 2026-11-10: 6 chains ended "stuck" after two unchanged handoffs while their next task only waited on a
+  // queued render or gate. An unchanged session now delays the next start; the chain ends after maxStuck of them.
+  const home = mkHome({ maxStuck: 3, stuckBackoffMinutes: 0.02 }); const id = seedChain(home, home);
   await conduct(home, [{ handoff: H(home, 'SAME') }]);
-  assert.strictEqual(one(home, id).status, 'stuck');
-  assert.strictEqual(calls(home).length, 3);
+  const c = one(home, id); const k = calls(home);
+  assert.strictEqual(c.status, 'stuck');
+  assert.match(c.reason, /3 sessions in a row made no change/);
+  assert.strictEqual(k.length, 4, 'one first session, then three that repeat it unchanged');
+  const gap = (i) => c.runs[i].startedAt - c.runs[i - 1].endedAt;
+  assert.ok(gap(1) < 1200, `the first repeat starts at once (${gap(1)} ms)`);
+  assert.ok(gap(2) >= 1200, `after one unchanged repeat the start waits 0.02 min (${gap(2)} ms)`);
+  assert.ok(gap(3) >= 2400, `the wait doubles (${gap(3)} ms)`);
+});
+test('C2b two unchanged handoffs do not end a chain (default maxStuck is 6)', async () => {
+  const home = mkHome({ stuckBackoffMinutes: 0 }); const repo = gitRepo(home); const id = seedChain(home, repo);
+  await conduct(home, [{ handoff: H(repo, 'SAME') }, { handoff: H(repo, 'SAME') }, { handoff: H(repo, 'SAME') }, { handoff: H(repo, '', 'done'), touch: 'f.txt' }]);
+  assert.strictEqual(one(home, id).status, 'done');
+  assert.strictEqual(calls(home).length, 4);
+});
+// A stand-in for `jobq result <name>`: exits 75 (queued or running) until the file <name>.finished exists.
+function fakeJobq(home, code = 75) {
+  const f = path.join(home, 'jobq.js');
+  fs.writeFileSync(f, `const fs=require('fs'),path=require('path');fs.appendFileSync(path.join(${JSON.stringify(home)},'jobq-asks.txt'),process.argv.slice(2).join(' ')+'\\n');process.exit(fs.existsSync(path.join(${JSON.stringify(home)},process.argv[3]+'.finished'))?0:${code})`);
+  return [process.execPath, f];
+}
+const waitH = (cwd, title, wait) => { const h = H(cwd, title); Object.assign(h.next[0], wait); return h; };
+// Ends the fake queued job once the conductor has asked `result <job>` n times, so the order "the conductor saw the job
+// pending, then it ended" is set by events, not by a timer that a loaded machine overruns.
+// Returns { at(): when it ended or 0, stop() }.
+function finishAfterAsks(home, job, n) {
+  let at = 0;
+  const iv = setInterval(() => {
+    let asks = 0; try { asks = fs.readFileSync(path.join(home, 'jobq-asks.txt'), 'utf8').split('\n').filter((l) => l === `result ${job}`).length; } catch {}
+    if (asks >= n) { clearInterval(iv); at = Date.now(); fs.writeFileSync(path.join(home, job + '.finished'), ''); }
+  }, 50);
+  return { at: () => at, stop: () => clearInterval(iv) };
+}
+test('WF1 wait_for: the next session starts when the queued job has ended, not before, and no session runs meanwhile', async () => {
+  const home = mkHome(); const repo = gitRepo(home);
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')), jobCommand: fakeJobq(home), waitPollSeconds: 0.2 }));
+  const id = seedChain(home, repo);
+  // Ask 1 is the handoff check (pending: the chain waits); ask 2 is a poll of that wait. Ending the job any earlier
+  // could race ask 1, and then no wait would be tested at all.
+  const job = finishAfterAsks(home, 'render-r4', 2);
+  try { await conduct(home, [{ handoff: waitH(repo, 'READ THE RENDER', { wait_for: { job: 'render-r4' } }) }, { handoff: H(repo, '', 'done'), touch: 'f.txt' }]); } finally { job.stop(); }
+  const finishedAt = job.at(); const c = one(home, id);
+  assert.strictEqual(c.status, 'done');
+  assert.strictEqual(calls(home).length, 2, 'no session ran only to wait');
+  assert.ok(finishedAt && c.runs[1].startedAt >= finishedAt, `run 2 started after the job ended (${c.runs[1].startedAt} vs ${finishedAt})`);
+  assert.match(fs.readFileSync(path.join(home, 'jobq-asks.txt'), 'utf8'), /^result render-r4$/m);
+  assert.ok(!c.waitFor, 'the wait is cleared');
+});
+test('WF2 not_before: the next session starts at that time; a wait that was declared is not counted as stuck', async () => {
+  const home = mkHome({ maxStuck: 1 }); const id = seedChain(home, home); // home is no git repo: every handoff reads as "no change"
+  // The same task, unchanged, twice; each handoff declares a wait that is still ahead. With maxStuck 1 an uncounted
+  // repeat is the only way this chain reaches "done". not_before is set by the fake session as it writes the handoff
+  // (6 s ahead): times fixed at test start were overrun under load when run 2 began late (red in the full run). What is
+  // left to a timer is the gap between the session's exit and the conductor reading its handoff (no fake clock exists);
+  // at 4 s it went red once on 2026-11-17 in a 33 s run on a loaded machine, and passed in 6 parallel copies after.
+  await conduct(home, [{ handoff: H(home, 'SAME'), notBeforeInMs: 6000 }, { handoff: H(home, 'SAME'), notBeforeInMs: 6000 }, { handoff: H(home, '', 'done') }]);
+  const c = one(home, id);
+  const nb = (i) => Date.parse(JSON.parse(fs.readFileSync(path.join(home, 'handoffs', calls(home)[i].sid + '.json'), 'utf8')).next[0].not_before);
+  const t1 = nb(0); const t2 = nb(1);
+  assert.strictEqual(c.status, 'done', `status ${c.status} (${c.reason})
+${dump(home)}`);
+  assert.ok(c.runs[1].startedAt >= t1, `run 2 waited for not_before (${c.runs[1].startedAt - t1} ms)`);
+  assert.ok(c.runs[2].startedAt >= t2, `run 3 waited for the second not_before (${c.runs[2].startedAt - t2} ms)`);
+});
+test('WF3 a wait_for older than waitMaxHours starts the session anyway; retry clears a wait', async () => {
+  const home = mkHome(); const repo = gitRepo(home);
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')), jobCommand: fakeJobq(home), waitPollSeconds: 0.2, waitMaxHours: 1 }));
+  const id = seedChain(home, repo, { waitFor: { job: 'never-ends', since: Date.now() - 2 * 3600e3 } });
+  await conduct(home, [{ handoff: H(repo, '', 'done'), touch: 'f.txt' }]);
+  assert.strictEqual(one(home, id).status, 'done');
+  const id2 = seedChain(home, repo, { status: 'stopped', waitFor: { job: 'never-ends', since: Date.now() }, notBefore: Date.now() + 3600e3 });
+  spawnSync(process.execPath, [path.join(ROOT, 'autosplit.js'), 'retry', id2], { env: { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_NO_CONDUCTOR: '1', CLAUDE_CODE_ENVIRONMENT_KIND: '' }, encoding: 'utf8' });
+  const c2 = one(home, id2);
+  assert.strictEqual(c2.status, 'queued'); assert.ok(!c2.waitFor && !c2.notBefore, 'retry means now');
+});
+test('WF5 an unchanged repeat whose next task names a queued queued job only in its prose waits for that job, uncounted', async () => {
+  // Measured 2026-11-11 over 934 handoffs: 434 name jobq in next[0], 6 declare wait_for. Most name a job to RUN, so a
+  // name alone is no wait; a session that came back unchanged on the same task while a job it names is queued is one.
+  const home = mkHome({ maxStuck: 1 }); // home is no git repo: every handoff reads as "no change"
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')), jobCommand: fakeJobq(home), waitPollSeconds: 0.2 }));
+  const id = seedChain(home, home);
+  const prose = H(home, 'READ THE RENDER');
+  prose.next[0].prompt = 'The render was submitted with `jobq submit --name "render r9" --gb 19 -- powershell -File make.ps1`. Read `jobq result "render r9"`, then open the contact sheet. Template for later jobs: jobq submit --name "<unique>" --gb 4.';
+  // Handoff 1 is no repeat, so nobody asks about the job. Handoff 2 asks twice (proseWait, then the pending check);
+  // ask 3 is a poll of the wait it set. The job ends only then, whatever the machine's load.
+  const job = finishAfterAsks(home, 'render r9', 3);
+  try { await conduct(home, [{ handoff: prose }, { handoff: prose }, { handoff: H(home, '', 'done') }]); } finally { job.stop(); }
+  const finishedAt = job.at(); const c = one(home, id);
+  assert.strictEqual(c.status, 'done', `status ${c.status} (${c.reason})`);
+  assert.strictEqual(calls(home).length, 3, 'one session came back unchanged; none ran after it only to wait');
+  assert.ok(finishedAt && c.runs[2].startedAt >= finishedAt, `run 3 started after the job ended (${c.runs[2].startedAt} vs ${finishedAt})`);
+  const asks = fs.readFileSync(path.join(home, 'jobq-asks.txt'), 'utf8');
+  assert.match(asks, /^result render r9$/m);
+  assert.doesNotMatch(asks, /<unique>/, 'a placeholder is not a job name');
+});
+test('WF6 job names are read from jobq commands in prose: quoted or bare, never a placeholder', () => {
+  const { namedJobs } = require('../lib');
+  assert.deepStrictEqual(namedJobs('run `jobq submit --name "app build run 6" --gb 19 -- x` then jobq wait-turn --name \'app build run 6\' and jobq result gate-7; python C:/t/jobq.py result "audio qc r2"'), ['app build run 6', 'gate-7', 'audio qc r2']);
+  assert.deepStrictEqual(namedJobs('jobq submit --name "<unique>" --gb 4; jobq wait-turn --name <name>; jobq result "..." ; jobq status must not list it; no jobq here'), []);
+  assert.deepStrictEqual(namedJobs('`jobq run --gb 7 --name "a gate" -- node x` (escaped: jobq result \\"b gate\\")'), ['a gate', 'b gate']);
+});
+test('WF7 the first handoff of a chain carries its declared wait: the hook queues it with waitFor and notBefore', () => {
+  // Found 2026-11-11: only the conductor's own sessions had their wait read; a chain queued by the hook (the session
+  // the owner started) dropped wait_for and not_before, so its first continuation started at once, only to wait.
+  const home = mkHome(); const t = armedSession(home);
+  const at = Date.now() + 3600e3;
+  const h = goodHandoff(home); h.next[0].wait_for = { job: ' render r4 ' }; h.next[0].not_before = new Date(at).toISOString();
+  writeHandoff(home, 'S1', h);
+  stop(home, t);
+  const c = chains(home)[0];
+  assert.strictEqual(c.status, 'queued');
+  assert.strictEqual(c.waitFor && c.waitFor.job, 'render r4');
+  assert.ok(c.waitFor.since >= Date.now() - 60000, 'the wait has a start, so waitMaxHours can end it');
+  assert.strictEqual(c.notBefore, at);
+  assert.match(c.notBeforeWhy, /handoff says not before/);
+  const { waitHold } = require(CONDUCTOR);
+  assert.match(waitHold(c, { waitMaxHours: 12, waitPollSeconds: 30, jobCommand: null }), /handoff says not before/, 'the conductor holds the start');
+  // no wait declared: none set
+  const home2 = mkHome(); const t2 = armedSession(home2);
+  writeHandoff(home2, 'S1', goodHandoff(home2));
+  stop(home2, t2);
+  const c2 = chains(home2)[0];
+  assert.ok(!c2.waitFor && !c2.notBefore);
+});
+test('IN1 independent must be true or false, and the note names it', () => {
+  const { validateHandoff, SCHEMA_TEXT } = require('../lib');
+  const home = mkHome(); const h = goodHandoff(home);
+  h.next[0].independent = true; assert.deepStrictEqual(validateHandoff(h), []);
+  h.next[0].independent = 'yes'; assert.match(validateHandoff(h).join(), /independent must be true or false/);
+  assert.match(SCHEMA_TEXT, /"independent":true/);
+});
+test('IN2 readyOrder: only an independent item that does not wait goes ahead, and only of a next[0] that waits', () => {
+  const { readyOrder } = require('../lib');
+  const later = new Date(Date.now() + 3600e3).toISOString();
+  const w = { title: 'W', not_before: later }; const dep = { title: 'D' }; const ind = { title: 'I', independent: true };
+  const indW = { title: 'IW', independent: true, not_before: later };
+  const t = (q) => readyOrder(q, {}).map((x) => x.title).join();
+  assert.strictEqual(t([w, dep, indW, ind]), 'I,W,D,IW');
+  assert.strictEqual(t([dep, ind]), 'D,I');
+  assert.strictEqual(t([w, dep]), 'W,D');
+  assert.strictEqual(t([w, indW]), 'W,IW');
+  assert.strictEqual(t([{ title: 'P', not_before: new Date(Date.now() - 1000).toISOString() }, ind]), 'P,I');
+});
+test('IN3 independent work runs while next[0] waits, with the waiting item word for word, which then runs after its wait', async () => {
+  const home = mkHome(); const repo = gitRepo(home);
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')), jobCommand: fakeJobq(home), waitPollSeconds: 0.2 }));
+  const id = seedChain(home, repo);
+  const h = waitH(repo, 'READ THE RENDER', { wait_for: { job: 'render-i3' } });
+  const h2 = JSON.parse(JSON.stringify(h));
+  h.next.push({ title: 'OTHER WORK', prompt: 'Do the other work in this folder, see docs/BACKLOG.md.', independent: true });
+  const job = finishAfterAsks(home, 'render-i3', 4); // asked while it is pending by each handoff, then polled
+  try { await conduct(home, [{ handoff: h }, { handoff: h2, touch: 'other.txt' }, { handoff: H(repo, '', 'done'), touch: 'f.txt' }]); } finally { job.stop(); }
+  const c = one(home, id);
+  assert.strictEqual(c.status, 'done', `${c.status} ${c.reason}\n${dump(home)}`);
+  assert.deepStrictEqual(c.runs.slice(1).map((r) => r.title), ['OTHER WORK', 'READ THE RENDER']);
+  assert.ok(c.runs[1].startedAt < job.at(), 'the independent item did not wait for the job');
+  assert.ok(c.runs[2].startedAt >= job.at(), 'the waiting item did');
+  const p = JSON.stringify(calls(home)[1]);
+  assert.match(p, /WAITING ITEMS/); assert.match(p, /render-i3/);
+});
+test('IN4 an independent item that changed nothing is not tried again: the chain waits', async () => {
+  const home = mkHome({ maxStuck: 1 }); // home is no git repo: every handoff reads as "no change"
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')), jobCommand: fakeJobq(home), waitPollSeconds: 0.2 }));
+  const id = seedChain(home, home);
+  const h = waitH(home, 'READ THE RENDER', { wait_for: { job: 'render-i4' } });
+  h.next.push({ title: 'OTHER WORK', prompt: 'Do the other work in this folder, see docs/BACKLOG.md.', independent: true });
+  const job = finishAfterAsks(home, 'render-i4', 5);
+  try { await conduct(home, [{ handoff: h }, { handoff: h }, { handoff: H(home, '', 'done') }]); } finally { job.stop(); }
+  const c = one(home, id);
+  assert.strictEqual(c.status, 'done', `${c.status} ${c.reason}\n${dump(home)}`);
+  assert.deepStrictEqual(c.runs.slice(1).map((r) => r.title), ['OTHER WORK', 'READ THE RENDER']);
+});
+test('IN5 the first handoff of a chain: independent work is queued ahead of the waiting item, with no wait', () => {
+  const home = mkHome(); const t = armedSession(home);
+  const h = goodHandoff(home); h.next = [h.next[0], { title: 'OTHER WORK', prompt: 'Do the other work in this folder, see docs/BACKLOG.md.', independent: true }];
+  h.next[0].not_before = new Date(Date.now() + 3600e3).toISOString();
+  writeHandoff(home, 'S1', h);
+  stop(home, t);
+  const c = chains(home)[0];
+  assert.deepStrictEqual([c.queue[0].title, c.queue.length, c.notBefore], ['OTHER WORK', 2, null]);
+  assert.ok(c.queue[1].not_before, 'the waiting item keeps its wait');
+});
+test('WF9 a chain that has looked at a checkup waits for the job, uncounted; independent work goes first', async () => {
+  const home = mkHome({ maxStuck: 1 }); // home is no git repo: every handoff reads as "no change"
+  const cfg = (code) => fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')), jobCommand: fakeJobq(home, code), waitPollSeconds: 0.2 }));
+  cfg(76);
+  const id = seedChain(home, home, { looked: { job: 'render-76', at: Date.now() } });
+  const w = () => waitH(home, 'READ THE RENDER', { wait_for: { job: 'render-76' } });
+  const other = w(); other.next.push({ title: 'OTHER WORK', prompt: 'Do the other work in this folder, see docs/BACKLOG.md.', independent: true });
+  const job = finishAfterAsks(home, 'render-76', 8);
+  try { await conduct(home, [{ handoff: other }, { handoff: w() }, { handoff: w() }, { handoff: H(home, '', 'done') }]); } finally { job.stop(); }
+  const c = one(home, id);
+  assert.match(c.runs[1].title || '', /OTHER WORK/, dump(home));
+  assert.ok(job.at() && c.runs[2].startedAt >= job.at(), 'the same checkup started no session');
+});
+test('WF10 an unchanged repeat that waits for a job it already looked at is not counted as stuck', async () => {
+  const home = mkHome({ maxStuck: 1 });
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')), jobCommand: fakeJobq(home, 76), waitPollSeconds: 0.2 }));
+  const id = seedChain(home, home, { looked: { job: 'render-77', at: Date.now() }, runs: [{ n: 1, outcome: 'handoff', nextTitle: 'READ THE RENDER' }] });
+  const job = finishAfterAsks(home, 'render-77', 2);
+  try { await conduct(home, [{ handoff: waitH(home, 'READ THE RENDER', { wait_for: { job: 'render-77' } }) }, { handoff: H(home, '', 'done') }]); } finally { job.stop(); }
+  const c = one(home, id);
+  assert.strictEqual(c.status, 'done', c.reason + dump(home));
+});
+test('WF4 the handoff format: not_before and wait_for are checked, and the note names them', () => {
+  const { validateHandoff, SCHEMA_TEXT } = require('../lib');
+  const home = mkHome(); const ok = goodHandoff(home);
+  ok.next[0].wait_for = { job: 'a job' }; ok.next[0].not_before = new Date(Date.now() + 3600e3).toISOString();
+  assert.deepStrictEqual(validateHandoff(ok), []);
+  const bad = goodHandoff(home); bad.next[0].wait_for = 'a job'; bad.next[0].not_before = 'in four hours';
+  const e = validateHandoff(bad).join('\n');
+  assert.match(e, /wait_for must be/); assert.match(e, /not_before must be an ISO time/);
+  const far = goodHandoff(home); far.next[0].not_before = new Date(Date.now() + 9 * 86400e3).toISOString();
+  assert.match(validateHandoff(far).join('\n'), /more than 7 days/);
+  assert.match(SCHEMA_TEXT, /"wait_for":\{"job"/); assert.match(SCHEMA_TEXT, /"not_before"/);
 });
 test('C3 ended without a handoff: resumed once to write it', async () => {
   const home = mkHome(); const repo = gitRepo(home); const id = seedChain(home, repo);
@@ -309,13 +641,55 @@ test('C5 session cap', async () => {
   assert.strictEqual(calls(home).length, 2);
 });
 test('C6 two chains in one folder never overlap; other folders run in parallel', async () => {
-  const home = mkHome({ maxConcurrent: 3 }); const repo = gitRepo(home); // 3 slots: only the folder rule can serialise a and b
+  const home = mkHome(); const repo = gitRepo(home);
   const other = path.join(home, 'other'); fs.mkdirSync(other);
   const a = seedChain(home, repo), b = seedChain(home, repo), c = seedChain(home, other);
   await conduct(home, [{ handoff: H(repo, '', 'done'), sleepMs: 600 }]);
   const ra = one(home, a).runs[0], rb = one(home, b).runs[0], rc = one(home, c).runs[0];
   assert.ok(rb.startedAt >= ra.endedAt || ra.startedAt >= rb.endedAt, 'same folder serialised');
   assert.ok(rc.startedAt < Math.max(ra.endedAt, rb.endedAt), 'other folder ran alongside');
+});
+// Measured: 2 slots held by chains that never left, 7 chains queued 5-8 h.
+test('C6b no limit on chains running at once, in different folders', async () => {
+  const home = mkHome();
+  const ids = ['d1', 'd2', 'd3', 'd4', 'd5'].map((n) => { const d = path.join(home, n); fs.mkdirSync(d); return seedChain(home, d); });
+  await conduct(home, [{ handoff: H(home, '', 'done'), sleepMs: 1500 }]);
+  const runs = ids.map((id) => one(home, id).runs[0]);
+  const lastStart = Math.max(...runs.map((r) => r.startedAt)), firstEnd = Math.min(...runs.map((r) => r.endedAt));
+  assert.ok(lastStart < firstEnd, 'all five were running at the same moment');
+});
+test('C6c new chains start launchGapSeconds apart, so the memory check sees what the last one took', async () => {
+  const home = mkHome({ launchGapSeconds: 1 });
+  const ids = ['d1', 'd2'].map((n) => { const d = path.join(home, n); fs.mkdirSync(d); return seedChain(home, d); });
+  await conduct(home, [{ handoff: H(home, '', 'done') }]);
+  const [a, b] = ids.map((id) => one(home, id).runs[0].startedAt);
+  assert.ok(Math.abs(a - b) >= 900, `started ${Math.abs(a - b)} ms apart`);
+});
+test('C6e the gap has a default and the old cap is gone from the defaults', () => {
+  const home = tmpDir('autosplit-test-');
+  const r = spawnSync(process.execPath, ['-e', `const c = require(process.argv[1]).config(); console.log(JSON.stringify([c.launchGapSeconds, 'maxConcurrent' in c]))`, path.join(ROOT, 'lib.js')], { encoding: 'utf8', env: { ...process.env, AUTOSPLIT_HOME: home } });
+  assert.deepStrictEqual(JSON.parse(r.stdout), [30, false]);
+});
+test('C6g a conductor whose code changed hands over to a fresh one (2026-11-18)', async () => {
+  const home = mkHome({ idleExitMinutes: 10 });
+  const stub = path.join(home, 'code-stub.js'); fs.writeFileSync(stub, '// v1');
+  const env = { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_TICK_MS: '100', AUTOSPLIT_SKIP_MEMCHECK: '1', AUTOSPLIT_CODE_FILES: stub };
+  const p = spawn(process.execPath, [CONDUCTOR], { env, stdio: 'ignore' });
+  const lockPid = () => { try { return JSON.parse(fs.readFileSync(path.join(home, 'conductor.lock'), 'utf8')).pid; } catch { return undefined; } };
+  const until = async (ok, ms) => { const end = Date.now() + ms; while (Date.now() < end && !ok()) await new Promise((r) => setTimeout(r, 100)); return ok(); };
+  let fresh;
+  try {
+    assert.ok(await until(() => lockPid() === p.pid, 10000), 'first conductor holds the lock');
+    await new Promise((r) => setTimeout(r, 400));
+    assert.strictEqual(lockPid(), p.pid, 'no restart while the code is unchanged');
+    fs.writeFileSync(stub, '// v2'); const t = new Date(Date.now() + 5000); fs.utimesSync(stub, t, t);
+    assert.ok(await until(() => { const q = lockPid(); return q && q !== p.pid; }, 10000), 'a fresh conductor took the lock');
+    fresh = lockPid();
+    assert.match(fs.readFileSync(path.join(home, 'logs', 'conductor.log'), 'utf8'), /its code changed: starting a fresh conductor/);
+  } finally {
+    try { p.kill(); } catch {}
+    if (fresh) try { process.kill(fresh); } catch {}
+  }
 });
 test('C7 pause: nothing starts; resume: it does', async () => {
   const home = mkHome({ idleExitMinutes: 0.01 }); const repo = gitRepo(home); const id = seedChain(home, repo);
@@ -350,6 +724,74 @@ test('C9 session error: one resume retry, then failed', async () => {
   assert.strictEqual(one(home, id).status, 'failed');
   assert.strictEqual(calls(home).length, 2);
 });
+test('LG1 an expired login never fails the chain: it waits for a sign-in, then resumes the same session', async () => {
+  const home = mkHome(); const repo = gitRepo(home);
+  const cred = path.join(home, '.credentials.json'); fs.writeFileSync(cred, '{}');
+  const id = seedChain(home, repo, { configDir: home });
+  await conduct(home, [{ exit: 1, out: { is_error: true, result: 'Login reached its time limit · Please run /login' } }], 60000, () => one(home, id).runs.length === 1 && one(home, id).status !== 'running' && one(home, id).runs[0].endedAt);
+  let c = one(home, id);
+  assert.strictEqual(c.status, 'queued'); assert.strictEqual(c.runs.length, 1, 'no second start while signed out');
+  assert.strictEqual(c.retry.sid, c.runs[0].sid); assert.match(c.notBeforeWhy, /login expired/);
+  const later = new Date(Date.now() + 5000); fs.utimesSync(cred, later, later);
+  await conduct(home, [{ handoff: H(repo, '', 'done') }], 60000, () => one(home, id).runs.length > 1);
+  c = one(home, id);
+  assert.strictEqual(c.runs.length, 2, 'a sign-in starts it again'); assert.strictEqual(c.runs[1].kind, 'login');
+});
+test('HS1 a terminal that never opens backs off and is tried again; it fails only after maxHostStarts', () => {
+  const home = mkHome({ maxHostStarts: 3 });
+  const id = seedChain(home, home);
+  const lost = () => {
+    const f = path.join(home, 'chains', id + '.json'); const c = JSON.parse(fs.readFileSync(f));
+    c.host = { terminal: 'wezterm', pending: 1 }; fs.writeFileSync(f, JSON.stringify(c));
+    inConductor(home, `C.checkHost(L.loadChain(${JSON.stringify(id)}),cfg);`);
+    return one(home, id);
+  };
+  const a = lost(); const b = lost();
+  assert.strictEqual(b.status, 'queued', 'twice is not the end');
+  assert.ok(a.notBefore > Date.now() + 200e3 && b.notBefore > a.notBefore);
+  assert.ok(!b.noStarts, 'the prompt budget is untouched');
+  assert.strictEqual(lost().status, 'failed');
+});
+test('SP1 a claude that cannot start leaves no run behind: it throws, so the wrapper tries again', () => {
+  const home = mkHome(); const id = seedChain(home, home);
+  inConductor(home, `try{C.launchInline(L.loadChain(${JSON.stringify(id)}),cfg,{cmd:'no-such-claude-binary',args:[],n:1,sid:'x',name:'n',startedAt:1,snap:{head:null,dirty:null},git:{head:null,dirty:null},before:{head:null,dirty:null}})}catch(e){if(!/did not start/.test(e.message))throw e}`);
+  const c = one(home, id);
+  assert.strictEqual(c.status, 'queued'); assert.strictEqual(c.runs.length, 0);
+});
+test('NR1 a session that never took a prompt is not resumed: its task starts fresh', async () => {
+  const home = mkHome(); const repo = gitRepo(home);
+  const id = seedChain(home, repo, { runs: [{ n: 1, sid: 'GHOST', resume: false, noStart: true, startedAt: 1, endedAt: 2 }], retry: { sid: 'GHOST', kind: 'restart', prompt: 'x' } });
+  await conduct(home, [{ handoff: H(repo, '', 'done') }]);
+  const c = one(home, id);
+  assert.notStrictEqual(c.runs[1].sid, 'GHOST'); assert.strictEqual(c.runs[1].kind, 'task'); assert.strictEqual(c.status, 'done');
+});
+test('NR2 a transcript a power loss filled with zero bytes is not resumed; a readable one is', async () => {
+  for (const [body, fresh] of [[Buffer.alloc(5000), true], [Buffer.from('{"type":"user"}' + String.fromCharCode(10) + String.fromCharCode(0).repeat(50)), false]]) {
+    const home = mkHome(); const repo = gitRepo(home); const t = path.join(home, 'cut.jsonl'); fs.writeFileSync(t, body);
+    fs.mkdirSync(path.join(home, 'state'), { recursive: true });
+    fs.writeFileSync(path.join(home, 'state', 'CUT.json'), JSON.stringify({ transcript: t, prompts: [1] }));
+    const id = seedChain(home, repo, { runs: [{ n: 1, sid: 'CUT', startedAt: 1, endedAt: 2 }], retry: { sid: 'CUT', kind: 'restart', prompt: 'x' } });
+    await conduct(home, [{ handoff: H(repo, '', 'done') }]);
+    const c = one(home, id);
+    assert.strictEqual(c.runs[1].sid !== 'CUT', fresh); assert.strictEqual(c.status, 'done');
+    if (fresh) assert.match(calls(home)[0].prompt, /could not be resumed/);
+  }
+});
+test('NR3 a resume that dies before its prompt starts the task fresh; it is not "closed in the terminal"', async () => {
+  const home = mkHome({ ...WR, launchMode: 'visible' }); const repo = gitRepo(home);
+  const id = seedChain(home, repo, { runs: [{ n: 1, sid: 'CUT', startedAt: 1, endedAt: 2 }], retry: { sid: 'CUT', kind: 'restart', prompt: 'x' } });
+  await wrapRun(home, [{ dieAtStart: 1 }, { handoff: H(repo, '', 'done') }], ['--chain', id], 30000);
+  const c = one(home, id); const k = calls(home);
+  assert.strictEqual(c.status, 'done', `${c.status} (${c.reason})`);
+  assert.deepStrictEqual(k.map((x) => x.args.includes('--resume')), [true, false]);
+  assert.match(k[1].prompt, /could not be resumed/);
+});
+test('ST9 status shows a live chain however many newer chains exist', () => {
+  const home = mkHome(); const id = seedChain(home, home, { id: 'c100000000000-0000' });
+  for (let i = 0; i < 25; i++) seedChain(home, home, { id: `c9999999900${String(i).padStart(2, '0')}-0000`, status: 'done' });
+  const out = spawnSync(process.execPath, [path.join(ROOT, 'autosplit.js'), 'status'], { encoding: 'utf8', env: { ...process.env, AUTOSPLIT_HOME: home } }).stdout;
+  assert.ok(out.includes(id), out);
+});
 test('C10 a run that died with an earlier conductor is finalised on restart', async () => {
   const home = mkHome(); const repo = gitRepo(home);
   const id = seedChain(home, repo, { status: 'running', runs: [{ n: 1, sid: 'dead-sid', pid: 999999, startedAt: Date.now() - 5000, outFile: path.join(home, 'runs', 'x.out'), errFile: path.join(home, 'runs', 'x.err') }] });
@@ -360,13 +802,68 @@ test('C10 a run that died with an earlier conductor is finalised on restart', as
 });
 test('C11 stop request: current session finishes, chain ends', async () => {
   const home = mkHome(); const repo = gitRepo(home); const id = seedChain(home, repo);
-  const planFile = path.join(home, 'plan.json'); fs.writeFileSync(planFile, JSON.stringify([{ handoff: H(repo, 'more'), sleepMs: 1200, touch: 'f.txt' }]));
-  const p = spawn(process.execPath, [CONDUCTOR], { env: { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_CLAUDE_BIN: FAKE, FAKE_PLAN: planFile, AUTOSPLIT_TICK_MS: '100', AUTOSPLIT_ALLOW_HEADLESS: '1' }, stdio: 'ignore' });
-  await new Promise((r) => setTimeout(r, 600));
+  const planFile = path.join(home, 'plan.json'); fs.writeFileSync(planFile, JSON.stringify([{ handoff: H(repo, 'more'), holdFile: 'release', touch: 'f.txt' }]));
+  const p = spawn(process.execPath, [CONDUCTOR], { env: { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_CLAUDE_BIN: FAKE, FAKE_PLAN: planFile, AUTOSPLIT_TICK_MS: '100', AUTOSPLIT_SKIP_MEMCHECK: '1', AUTOSPLIT_ALLOW_HEADLESS: '1' }, stdio: 'ignore' });
+  // The session is held until the stop is on file: a fixed 600 ms and a 1.2 s session raced the stop command under load.
+  const exited = new Promise((r) => p.on('exit', r));
+  while (!calls(home).length) await new Promise((r) => setTimeout(r, 50));
   spawnSync(process.execPath, [path.join(ROOT, 'autosplit.js'), 'stop', id], { env: { ...process.env, AUTOSPLIT_HOME: home } });
-  await new Promise((r) => p.on('exit', r));
+  fs.writeFileSync(path.join(home, 'release'), '');
+  await exited;
   assert.strictEqual(one(home, id).status, 'stopped');
   assert.strictEqual(calls(home).length, 1);
+});
+// Holds a file open from another process: on Windows a rename over it then fails with EPERM.
+function holdOpen(file, ms) {
+  const p = spawn(process.execPath, ['-e', `require('fs').openSync(process.argv[1],'r');console.log('held');setTimeout(()=>{},${ms})`, file], { stdio: ['ignore', 'pipe', 'ignore'] });
+  return new Promise((r) => p.stdout.once('data', () => r(p)));
+}
+test('C16 a save that waits out a held file succeeds: 1.5 s is past the old 0.5 s budget', async () => {
+  const home = mkHome(); const file = path.join(home, 'held.json'); fs.writeFileSync(file, '{}');
+  await holdOpen(file, 1500);
+  require('../lib').writeJson(file, { a: 1 });
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { a: 1 });
+});
+// Two chain files were found all NUL bytes: the rename landed, the data did
+// not, after the machine went down. The tmp file is flushed before the rename, so a crash leaves the old file or the new one.
+test('C21 a save flushes its data to disk before the rename', () => {
+  const home = mkHome(); const file = path.join(home, 'flushed.json');
+  const order = []; const { fsyncSync, renameSync } = fs;
+  fs.fsyncSync = (fd) => { order.push('fsync'); return fsyncSync(fd); };
+  fs.renameSync = (a, b) => { order.push('rename'); return renameSync(a, b); };
+  try { require('../lib').writeJson(file, { a: 1 }); } finally { fs.fsyncSync = fsyncSync; fs.renameSync = renameSync; }
+  assert.deepStrictEqual(order, ['fsync', 'rename']);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { a: 1 });
+});
+test('C17 a failed save on the first tick does not end the conductor: the next tick starts the chain', async () => {
+  const home = mkHome(VIS); const repo = gitRepo(home); const id = seedChain(home, repo);
+  await holdOpen(path.join(home, 'chains', id + '.json'), 8000); // well past the 4 s budget, which can start late
+  await conduct(home, [{ handoff: H(repo, '', 'done') }]);
+  assert.strictEqual(one(home, id).status, 'done');
+});
+test('C18 a slow start is not idle: the conductor outlives a tick that started work', async () => {
+  const home = mkHome(VIS); const repo = gitRepo(home); const id = seedChain(home, repo);
+  await holdOpen(path.join(home, 'chains', id + '.json'), 2500); // past idleExitMinutes 0.02, inside the save budget
+  await conduct(home, [{ handoff: H(repo, '', 'done') }]);
+  assert.strictEqual(one(home, id).status, 'done');
+});
+test('C19 a save nothing can redo outlasts one retry budget', async () => {
+  const home = mkHome(); const id = 'cheld'; const file = path.join(home, 'chains', id + '.json'); fs.writeFileSync(file, '{}');
+  await holdOpen(file, 6000); // past the 4 s of one save
+  const r = spawnSync(process.execPath, ['-e', `require('./lib').saveChainPatient({ id: '${id}', n: 1 })`], { cwd: ROOT, env: { ...process.env, AUTOSPLIT_HOME: home }, encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).n, 1);
+});
+test('C20 a failed save does not end the wrapper: the chain carries on', async () => {
+  const home = mkHome(VIS); const repo = gitRepo(home); const id = seedChain(home, repo);
+  const done = conduct(home, [{ handoff: H(repo, '', 'done') }]);
+  while (!calls(home).length) await new Promise((r) => setTimeout(r, 50));
+  await holdOpen(path.join(home, 'chains', id + '.json'), 9000); // past the 4 s of the save that records the window closing
+  await done;
+  const c = one(home, id);
+  assert.strictEqual(c.status, 'done');
+  // A wrapper that died on the failed save is reopened (resumeLost) and the chain still ends done; only the runs show it.
+  assert.deepStrictEqual(c.runs.map((r) => r.outcome), ['handoff'], 'the wrapper survived the failed save: no lost run');
 });
 test('H22 right after a handoff at the hard level: follow-up work is not nagged until +15K', () => {
   const home = mkHome(); const t = mkTranscript(home, [60000, 270000]);
@@ -377,7 +874,8 @@ test('H22 right after a handoff at the hard level: follow-up work is not nagged 
   addCtx(t, 286000); assert.strictEqual(post(home, t).decision, 'block');
 });
 test('C12 a hung session is ended after maxRunMinutes and resumed', async () => {
-  const home = mkHome({ maxRunMinutes: 0.02 }); const repo = gitRepo(home); const id = seedChain(home, repo);
+  // 6 s, not 1.2: the resumed run has to start, hook and hand off inside the same limit, and under load that took longer.
+  const home = mkHome({ maxRunMinutes: 0.1 }); const repo = gitRepo(home); const id = seedChain(home, repo);
   await conduct(home, [{ sleepMs: 60000 }, { handoff: H(repo, '', 'done') }]);
   const c = one(home, id); const k = calls(home);
   assert.ok(c.runs[0].killedAt, 'first run was ended');
@@ -403,13 +901,18 @@ test('H24 once a fresh valid handoff exists the hard-limit block stops (finishin
   fs.writeFileSync(path.join(home, 'handoffs', 'S1.json'), '{broken');
   assert.strictEqual(post(home, t).decision, 'block', 'an invalid handoff does not count');
 });
-test('H25 a new session in a folder where a chain is running is told so', () => {
+test('H25 a new session in a folder where another chain is running is not told about it', () => {
   const home = mkHome();
   fs.writeFileSync(path.join(home, 'chains', 'cr.json'), JSON.stringify({ id: 'cr', status: 'running', cwd: home, origin: 'X', queue: [{ title: 'Level 7' }], runs: [{}], createdAt: 1 }));
   const r = hook(home, { hook_event_name: 'UserPromptSubmit', session_id: 'NEW', transcript_path: 'x', cwd: home, prompt: 'hi' }, { CLAUDE_PROJECT_DIR: '' });
-  assert.match(r.hookSpecificOutput.additionalContext, /working in this folder right now on "Level 7"/);
-  const other = hook(home, { hook_event_name: 'UserPromptSubmit', session_id: 'NEW2', transcript_path: 'x', cwd: os.tmpdir(), prompt: 'hi' }, { CLAUDE_PROJECT_DIR: '' });
-  assert.strictEqual(other, null);
+  assert.strictEqual(r, null);
+});
+test('H25b a session that handed its work to a chain still hears about its own chain', () => {
+  const home = mkHome();
+  fs.writeFileSync(path.join(home, 'chains', 'cr.json'), JSON.stringify({ id: 'cr', status: 'running', cwd: home, origin: 'P', queue: [{ title: 'Level 7' }], runs: [{}], createdAt: 1 }));
+  fs.writeFileSync(path.join(home, 'state', 'P.json'), JSON.stringify({ chainId: 'cr' }));
+  const r = hook(home, { hook_event_name: 'UserPromptSubmit', session_id: 'P', transcript_path: 'x', cwd: home, prompt: 'hi' }, { CLAUDE_PROJECT_DIR: '' });
+  assert.match(r.hookSpecificOutput.additionalContext, /already handed its work to chain cr/);
 });
 test('C13 a retired model: retried without --model', async () => {
   const home = mkHome(); const repo = gitRepo(home); const id = seedChain(home, repo, { model: 'claude-old-1' });
@@ -420,8 +923,23 @@ test('C13 a retired model: retried without --model', async () => {
 });
 const pre = (home, t, tool, input, extra = {}) => hook(home, { hook_event_name: 'PreToolUse', session_id: 'S1', transcript_path: t, cwd: home, permission_mode: 'auto', tool_name: tool, tool_input: input, ...extra });
 const denied = (r) => !!(r && r.hookSpecificOutput && r.hookSpecificOutput.permissionDecision === 'deny');
+test('H26b a run whose prompt starts with the no-split marker is never nudged or refused', () => {
+  const home = mkHome(); const t = mkTranscript(home, [60000, 270000]);
+  hook(home, { hook_event_name: 'UserPromptSubmit', session_id: 'S1', transcript_path: t, cwd: home, prompt: '[autosplit: no split] watch the games' });
+  assert.strictEqual(post(home, t), null, 'no wrap-up note');
+  assert.strictEqual(denied(pre(home, t, 'Bash', { command: 'npm test' })), false, 'no refusal past the hard limit');
+});
+
+test('H26c the no-split marker counts only at the start of a prompt', () => {
+  const home = mkHome(); const t = mkTranscript(home, [60000, 270000]);
+  hook(home, { hook_event_name: 'UserPromptSubmit', session_id: 'S1', transcript_path: t, cwd: home, prompt: 'what does [autosplit: no split] do?' });
+  post(home, t);
+  assert.ok(denied(pre(home, t, 'Bash', { command: 'npm test' })), 'still refused');
+});
+
 test('H26 past the hard limit new work is refused, landing the work is not', () => {
   const home = mkHome(); const t = mkTranscript(home, [60000, 270000]);
+  hook(home, { hook_event_name: 'UserPromptSubmit', session_id: 'S1', transcript_path: t, cwd: home, prompt: 'what is the auto split doing?' }); // H17c: status needs the owner's words
   assert.strictEqual(denied(pre(home, t, 'Bash', { command: 'npm test' })), false, 'nothing refused before the limit is measured');
   post(home, t);
   assert.ok(denied(pre(home, t, 'Bash', { command: 'npm test' })));
@@ -430,9 +948,9 @@ test('H26 past the hard limit new work is refused, landing the work is not', () 
   assert.ok(denied(pre(home, t, 'Agent', { prompt: 'x' })));
   assert.ok(!denied(pre(home, t, 'Bash', { command: 'git add docs/BACKLOG.md && git commit -m "x" && git push' })));
   assert.ok(!denied(pre(home, t, 'Read', { file_path: 'x' })));
-  assert.ok(!denied(pre(home, t, 'Bash', { command: 'node "C:\\Users\\x\\tools\\autosplit\\autosplit.js" status' })), 'the control command as the docs write it, quoted');
+  assert.ok(!denied(pre(home, t, 'Bash', { command: 'node "D:\\x\\tools\\autosplit\\autosplit.js" status' })), 'the control command as the docs write it, quoted');
   assert.ok(!denied(pre(home, t, 'Bash', { command: "node 'C:/Program Files/autosplit/autosplit.js' status" })), 'single quotes, a space in the path');
-  assert.ok(denied(pre(home, t, 'Bash', { command: 'node "C:\\Users\\x\\work.js" status' })), 'any other quoted script stays refused');
+  assert.ok(denied(pre(home, t, 'Bash', { command: 'node "D:\\x\\work.js" status' })), 'any other quoted script stays refused');
   assert.ok(denied(pre(home, t, 'Bash', { command: 'node "C:\\x\\autosplit\\autosplit.js" status && npm test' })), 'the control command does not smuggle work through');
   assert.ok(!denied(pre(home, t, 'Bash', { command: 'git commit -m "fix; it | works && more" -- a.js' })), 'separators inside a message');
   assert.ok(!denied(pre(home, t, 'Bash', { command: "git commit -m \"$(cat <<'EOF'\nTitle\n\nBody; with | stuff\nEOF\n)\" -- a.js && git push -u origin main" })), 'heredoc message');
@@ -490,6 +1008,9 @@ test('V1 visible: interactive + Remote Control, prompt as argument, window close
   const { sessionName } = require('../conductor');
   assert.strictEqual(sessionName({ cwd: path.join(path.sep, 'x', 'projects', 'my-app', '.claude', 'worktrees', 'feature-x'), queue: [{ title: 'Add the login page' }] }, 3, { maxSessionsPerChain: 8 }), 'my-app (feature-x): Add the login page (autosplit 3/8)');
   assert.match(k[1].prompt, /GOAL-TEXT/); assert.match(k[1].prompt, /YOUR TASK: T2/);
+  // The owner reads continuations in the app and may answer. It must not say the opposite.
+  assert.doesNotMatch(k[1].prompt, /NOT watching|cannot answer|Never ask/);
+  assert.match(k[1].prompt, /can see this session in the Claude app and may reply/);
   assert.strictEqual(k[0].env.AUTOSPLIT_CHAIN, id); assert.strictEqual(k[0].env.CLAUDECODE, null);
   assert.ok(c.runs.every((r) => r.visible && r.closedAt && r.outcome === 'handoff'));
 });
@@ -505,9 +1026,15 @@ test('V6 launchMode headless is ignored outside tests: continuations are always 
   assert.ok(k[0].args.includes('--remote-control') && !k[0].args.includes('-p'));
   assert.strictEqual(one(home, id).status, 'done');
 });
+test('V2b a session the owner typed into is closed 2 minutes after its handoff by default, so the next one starts', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'as-default-'));
+  const r = require('child_process').spawnSync(process.execPath, ['-e', "console.log(require('./lib').config().takeoverCloseMinutes)"], { cwd: path.join(__dirname, '..'), env: { ...process.env, AUTOSPLIT_HOME: home }, encoding: 'utf8' });
+  fs.rmSync(home, { recursive: true, force: true });
+  assert.strictEqual(r.stdout.trim(), '2', r.stderr);
+});
 test('V2 the owner typed into it: the window is not closed under them, the run ends when they close it', async () => {
   const home = mkHome({ ...VIS, takeoverCloseMinutes: 10 }); const repo = gitRepo(home); const id = seedChain(home, repo);
-  await conduct(home, [{ handoff: H(repo, '', 'done'), typed: 1, exitAfterMs: 2500 }]);
+  await conduct(home, [{ handoff: H(repo, '', 'done'), typed: 1, exitAfterMs: 4500 }]);
   const c = one(home, id);
   assert.ok(c.runs[0].takenOver, 'takeover seen');
   assert.ok(!c.runs[0].closedAt, 'not closed by the conductor');
@@ -524,7 +1051,7 @@ test('V3 visible without a handoff: closed after the Stop hook gives up, resumed
 });
 test('V4 visible usage limit: the idle window is closed and the same session waits for the reset', async () => {
   const home = mkHome(VIS); const repo = gitRepo(home); const id = seedChain(home, repo);
-  await conduct(home, [{ apiError: "You've hit your limit · resets 5pm" }], 30000, () => one(home, id).runs[0].outcome);
+  await conduct(home, [{ apiError: "You've hit your limit · resets 5pm" }], 120000, () => one(home, id).runs[0].outcome);
   const c = one(home, id);
   assert.strictEqual(c.runs[0].outcome, 'limit');
   assert.ok(c.runs[0].closedAt);
@@ -533,19 +1060,31 @@ test('V4 visible usage limit: the idle window is closed and the same session wai
   assert.ok(!alive(calls(home)[0].pid));
 });
 test('V5 a window held at a startup dialog: closed, retried visibly once, never headless', async () => {
-  const home = mkHome({ ...VIS, startTimeoutSeconds: 2.5 }); const repo = gitRepo(home); const id = seedChain(home, repo);
+  // 10 s: the second run has to reach its first hook inside this limit, and under load that took over 2.5 s.
+  // Backoff 3 s here (default 300): the retry must start only after it (measured 2026-11-05: a retry in the same second in
+  // the same untrusted or loaded folder failed the same way, and the chain was gone for good after two tries).
+  const home = mkHome({ ...VIS, startTimeoutSeconds: 10, noStartBackoffSeconds: 3 }); const repo = gitRepo(home); const id = seedChain(home, repo);
   await conduct(home, [{ noStart: true }, { handoff: H(repo, '', 'done') }]);
   let k = calls(home); let c = one(home, id);
   assert.ok(k.every((x) => x.args.includes('--remote-control') && !x.args.includes('-p')), 'never headless');
   assert.ok(!alive(k[0].pid));
   assert.match(k[1].prompt, /YOUR TASK: T1/);
-  assert.strictEqual(c.runs.length, 1, 'the run that never started is not counted');
-  assert.strictEqual(c.status, 'done');
-  const home2 = mkHome({ ...VIS, startTimeoutSeconds: 2.5 }); const repo2 = gitRepo(home2); const id2 = seedChain(home2, repo2);
+  assert.strictEqual(c.runs.length, 1, 'the run that never started is not counted\n' + dump(home));
+  assert.strictEqual(c.status, 'done', dump(home));
+  assert.ok(c.notBefore && c.runs[0].startedAt >= c.notBefore, `the retry waited for the backoff: started ${c.runs[0].startedAt} notBefore ${c.notBefore}`);
+  assert.match(String(c.notBeforeWhy || ''), /^$/, 'the wait reason is cleared once a run starts');
+  const home2 = mkHome({ ...VIS, startTimeoutSeconds: 2.5, noStartBackoffSeconds: 0 }); const repo2 = gitRepo(home2); const id2 = seedChain(home2, repo2);
   await conduct(home2, [{ noStart: true }]);
   k = calls(home2); c = one(home2, id2);
-  assert.strictEqual(k.length, 2); assert.ok(k.every((x) => x.args.includes('--remote-control')));
-  assert.strictEqual(c.status, 'failed'); assert.match(c.reason, /nothing ran hidden/);
+  // The tries are counted from the conductor's own record, not from what the fake sessions wrote. A fake records its
+  // call only once its process has booted, and a try killed at 2.5 s before that leaves no line. Measured 2026-11-10:
+  // with a fake that needs 3 s to boot the conductor made its 3 tries (2.5, 5, 10 s, chain failed
+  // with the right reason) and fake-calls.jsonl held 2 lines, which is the '2 !== 3' this test failed with in a loaded
+  // suite run. With a normal fake: 3 lines. No budget was raised for this.
+  assert.deepStrictEqual(c.noStartBudgets, [2.5, 5, 10], 'three visible tries (maxNoStarts), budgets 2.5, 5 and 10 s\n' + dump(home2));
+  assert.ok(k.length >= 1 && k.length <= 3, `at most one session per try, and the longer tries are seen: ${k.length}\n` + dump(home2)); assert.ok(k.every((x) => x.args.includes('--remote-control')));
+  assert.strictEqual(c.status, 'failed', dump(home2)); assert.match(c.reason, /nothing ran hidden/);
+  assert.match(c.reason, /within 2\.5, 5 and 10 s \(3 visible tries/); assert.ok(c.reason.includes(repo2), 'the folder is named');
 });
 test('V7 untrusted folder: no window, no hidden run; blocked with the folder named; retry after trusting', async () => {
   const home = mkHome(VIS); const repo = gitRepo(home); const id = seedChain(home, repo);
@@ -556,7 +1095,7 @@ test('V7 untrusted folder: no window, no hidden run; blocked with the folder nam
   assert.strictEqual(calls(home).length, 0, 'nothing started');
   assert.strictEqual(c.status, 'blocked');
   assert.ok(c.blocked.some((b) => b.startsWith('Trust ') && b.includes(repo) && b.includes(`retry ${id}`)));
-  fs.writeFileSync(trust, JSON.stringify({ projects: { [repo]: { hasTrustDialogAccepted: true } } })); // the owner accepted it (backslash key form)
+  fs.writeFileSync(trust, JSON.stringify({ projects: { [repo.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true } } })); // the owner accepted it
   const r = spawnSync(process.execPath, [path.join(ROOT, 'autosplit.js'), 'retry', id], { env: { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_NO_CONDUCTOR: '1', CLAUDE_CODE_ENVIRONMENT_KIND: '' }, encoding: 'utf8' });
   assert.match(r.stdout, /queued/);
   await conduct(home, [{ handoff: H(repo, '', 'done') }]);
@@ -565,18 +1104,29 @@ test('V7 untrusted folder: no window, no hidden run; blocked with the folder nam
   assert.ok(!c.blocked.some((b) => b.startsWith('Trust ')));
 });
 // ---------------------------------------------------------------- `autosplit run`: same terminal
-function wrapRun(home, plan, args = ['--', 'start'], timeoutMs = 30000) {
+function wrapRun(home, plan, args = ['--', 'start'], timeoutMs = 120000) {
   const planFile = path.join(home, 'plan.json'); fs.writeFileSync(planFile, JSON.stringify(plan));
   const trust = path.join(home, 'claude.json');
-  if (!fs.existsSync(trust)) fs.writeFileSync(trust, JSON.stringify({ projects: { [path.join(home, 'repo')]: { hasTrustDialogAccepted: true } } }));
+  if (!fs.existsSync(trust)) fs.writeFileSync(trust, JSON.stringify({ projects: { [path.join(home, "repo").replace(/\\/g, '/')]: { hasTrustDialogAccepted: true } } }));
   return new Promise((resolve, reject) => {
-    const p = spawn(process.execPath, [path.join(ROOT, 'autosplit.js'), 'run', ...args], { env: { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_CLAUDE_BIN: FAKE, FAKE_PLAN: planFile, AUTOSPLIT_TICK_MS: '100', AUTOSPLIT_NO_CONDUCTOR: '1', AUTOSPLIT_CLAUDE_JSON: trust, ...PARENT_MARKERS }, stdio: ['ignore', 'ignore', 'pipe'] });
+    // LEAKED_CHAIN: the terminal that runs `autosplit run` may itself be a continuation session's shell (an autosplit-started
+    // session running this suite is one). Measured 2026-11-06: with AUTOSPLIT_CHAIN inherited, hook.js took the owner
+    // session for a continuation of that chain, queued no wrapper-hosted chain, and the wrapper waited the whole 120 s
+    // (W1/W2/W3/V8/V9 red in every autosplit-started session, green in a plain terminal). Set here on purpose so every run
+    // reproduces that terminal, whoever runs the suite; W1 asserts the owner session gets no AUTOSPLIT_CHAIN.
+    const p = spawn(process.execPath, [path.join(ROOT, 'autosplit.js'), 'run', ...args], { env: { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_CLAUDE_BIN: FAKE, FAKE_PLAN: planFile, AUTOSPLIT_TICK_MS: '100', AUTOSPLIT_NO_CONDUCTOR: '1', AUTOSPLIT_CLAUDE_JSON: trust, ...PARENT_MARKERS, ...LEAKED_CHAIN }, stdio: ['ignore', 'ignore', 'pipe'] });
     let err = ''; p.stderr.on('data', (d) => { err += d; });
     const timer = setTimeout(() => { p.kill(); reject(new Error('wrapper did not finish: ' + err)); }, timeoutMs);
     p.on('exit', (code) => { clearTimeout(timer); resolve({ code, err }); });
   });
 }
+const LEAKED_CHAIN = { AUTOSPLIT_CHAIN: 'c000000000000-leak', AUTOSPLIT_RUN_STARTED: '1', AUTOSPLIT_HANDSHAKE: 'leaked-from-the-terminal' };
 const WR = { closeGraceSeconds: 0.3, wrapGraceSeconds: 0.3, remoteControl: false };
+test('W0 stripSessionEnv drops the chain identity of the terminal autosplit run was started from', () => {
+  const C = require('../conductor');
+  const env = C.stripSessionEnv({ ...LEAKED_CHAIN, ...PARENT_MARKERS, AUTOSPLIT_HOME: 'h', AUTOSPLIT_CLAUDE_BIN: 'b', PATH: 'p' });
+  assert.deepStrictEqual(env, { AUTOSPLIT_HOME: 'h', AUTOSPLIT_CLAUDE_BIN: 'b', PATH: 'p' });
+});
 const exits = (home) => { try { return fs.readFileSync(path.join(home, 'fake-exits.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).i); } catch { return []; } };
 test('W1 autosplit run: the owner session hands off and the work continues in the same terminal', async () => {
   const home = mkHome(WR); const repo = gitRepo(home);
@@ -595,10 +1145,111 @@ test('W1 autosplit run: the owner session hands off and the work continues in th
   assert.ok(!fs.existsSync(path.join(home, 'conductor.lock')), 'no conductor needed');
   assert.match(err, /continuing "T2" in a fresh session here/i);
 });
-test('W2 typing after the handoff keeps the session; closing it then carries on', async () => {
-  const home = mkHome(WR); const repo = gitRepo(home);
-  await wrapRun(home, [{ arm: true, handoff: H(repo, 'T2'), typed: 1, exitAfterMs: 1500 }, { handoff: H(repo, '', 'done') }]);
-  assert.deepStrictEqual(exits(home), [0], 'the owner session ended by itself, not killed after 0.3 s');
+// Measured 2026-11-05: acceptFolder ran only when the terminal
+// opened for the chain's FIRST folder; a handoff that moved cwd to a fresh worktree made the wrapper start claude there
+// untrusted, at the trust dialog, twice -> chain failed (two chains).
+function gitRepo2(home) {
+  const d = path.join(home, 'repo2'); fs.mkdirSync(d);
+  execFileSync('git', ['init', '-q'], { cwd: d });
+  fs.writeFileSync(path.join(d, 'f.txt'), 'x');
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'add', '.'], { cwd: d });
+  execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init'], { cwd: d });
+  return d;
+}
+test('V8 autosplit run: a handoff into a second, untrusted repo is trusted before the next start (autoTrustFolders)', async () => {
+  const home = mkHome({ ...WR, autoTrustFolders: true }); const repo = gitRepo(home); const repo2 = gitRepo2(home);
+  const trust = path.join(home, 'claude.json');
+  fs.writeFileSync(trust, JSON.stringify({ projects: { [repo.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true } } })); // the first repo only
+  const { code, err } = await wrapRun(home, [{ arm: true, handoff: H(repo2, 'T2') }, { handoff: H(repo2, '', 'done') }]);
+  const k = calls(home); const [c] = chains(home);
+  assert.strictEqual(code, 0, err);
+  assert.strictEqual(k.length, 2, 'the continuation started');
+  assert.strictEqual(path.resolve(k[1].cwd).toLowerCase(), repo2.toLowerCase(), 'in the second repo');
+  const j = JSON.parse(fs.readFileSync(trust, 'utf8'));
+  assert.ok(Object.entries(j.projects).some(([p, v]) => v.hasTrustDialogAccepted && path.resolve(p).toLowerCase() === repo2.toLowerCase()), 'repo2 gained trust: ' + Object.keys(j.projects));
+  assert.strictEqual(c.status, 'done');
+  assert.match(err, /continuing "T2"/i);
+});
+test('V9 autosplit run: without autoTrustFolders a handoff into an untrusted repo blocks with the folder named; no window at a dialog', async () => {
+  const home = mkHome(WR); const repo = gitRepo(home); const repo2 = gitRepo2(home);
+  fs.writeFileSync(path.join(home, 'claude.json'), JSON.stringify({ projects: { [repo.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true } } }));
+  const { code, err } = await wrapRun(home, [{ arm: true, handoff: H(repo2, 'T2') }, { handoff: H(repo2, '', 'done') }]);
+  const k = calls(home); const [c] = chains(home);
+  assert.strictEqual(code, 0, err);
+  assert.strictEqual(k.length, 1, 'nothing started in the untrusted repo');
+  assert.strictEqual(c.status, 'blocked');
+  assert.ok(c.blocked.some((b) => b.startsWith('Trust ') && b.includes(repo2) && b.includes(`retry ${c.id}`)), JSON.stringify(c.blocked));
+  assert.match(err, /Trust /);
+});
+// Measured 2026-11-16: a trusted repo whose .mcp.json server was never answered opens "New MCP
+// server found" before the prompt; 6 chains in two projects died at the start timeout.
+const MCP = { mcpServers: { 'sig-up': { command: 'node', args: ['x.mjs'] } } };
+const trustBoth = (home, a, b) => fs.writeFileSync(path.join(home, 'claude.json'), JSON.stringify({ projects: { [a.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true }, [b.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true } } }));
+test('MC1 autosplit run: a handoff into a repo with an unanswered .mcp.json server approves it first (autoTrustFolders)', async () => {
+  const home = mkHome({ ...WR, autoTrustFolders: true }); const repo = gitRepo(home); const repo2 = gitRepo2(home);
+  fs.writeFileSync(path.join(repo2, '.mcp.json'), JSON.stringify(MCP)); trustBoth(home, repo, repo2);
+  const { code, err } = await wrapRun(home, [{ arm: true, handoff: H(repo2, 'T2') }, { handoff: H(repo2, '', 'done') }]);
+  const k = calls(home); const [c] = chains(home);
+  assert.strictEqual(code, 0, err);
+  assert.strictEqual(k.length, 2, 'the continuation started');
+  const s = JSON.parse(fs.readFileSync(path.join(repo2, '.claude', 'settings.local.json'), 'utf8'));
+  assert.deepStrictEqual(s.enabledMcpjsonServers, ['sig-up']);
+  assert.strictEqual(c.status, 'done');
+});
+test('MC2 autosplit run: without autoTrustFolders an unanswered .mcp.json server blocks with the server named; no window at a dialog', async () => {
+  const home = mkHome(WR); const repo = gitRepo(home); const repo2 = gitRepo2(home);
+  fs.writeFileSync(path.join(repo2, '.mcp.json'), JSON.stringify(MCP)); trustBoth(home, repo, repo2);
+  const { code, err } = await wrapRun(home, [{ arm: true, handoff: H(repo2, 'T2') }, { handoff: H(repo2, '', 'done') }]);
+  const k = calls(home); const [c] = chains(home);
+  assert.strictEqual(code, 0, err);
+  assert.strictEqual(k.length, 1, 'nothing started at the MCP dialog');
+  assert.strictEqual(c.status, 'blocked');
+  assert.ok(c.blocked.some((b) => b.includes('sig-up') && b.includes(`retry ${c.id}`)), JSON.stringify(c.blocked));
+  assert.ok(!fs.existsSync(path.join(repo2, '.claude', 'settings.local.json')), 'nothing approved for the owner');
+});
+test('MC3 a declined or all-enabled .mcp.json server counts as answered', () => {
+  const C = require('../conductor');
+  const home = mkHome(WR); const repo2 = gitRepo2(home);
+  fs.writeFileSync(path.join(repo2, '.mcp.json'), JSON.stringify(MCP));
+  const was = process.env.AUTOSPLIT_CLAUDE_JSON; process.env.AUTOSPLIT_CLAUDE_JSON = path.join(home, 'none.json');
+  try {
+    assert.deepStrictEqual(C.mcpUnanswered(repo2), ['sig-up']);
+    fs.mkdirSync(path.join(repo2, '.claude'));
+    fs.writeFileSync(path.join(repo2, '.claude', 'settings.local.json'), JSON.stringify({ disabledMcpjsonServers: ['sig-up'] }));
+    assert.deepStrictEqual(C.mcpUnanswered(repo2), []);
+    fs.writeFileSync(path.join(repo2, '.claude', 'settings.local.json'), JSON.stringify({ enableAllProjectMcpServers: true }));
+    assert.deepStrictEqual(C.mcpUnanswered(repo2), []);
+  } finally { if (was === undefined) delete process.env.AUTOSPLIT_CLAUDE_JSON; else process.env.AUTOSPLIT_CLAUDE_JSON = was; }
+});
+test('MC4 a worktree\'s .mcp.json servers are checked and approved in the worktree itself, not its main repo', () => {
+  const C = require('../conductor');
+  const dir = tmpDir('autosplit-test-'); const main = path.join(dir, 'Main'); const wt = path.join(main, '.claude', 'worktrees', 'wt');
+  fs.mkdirSync(main);
+  const git = (...a) => execFileSync('git', ['-C', main, '-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { stdio: 'ignore' });
+  git('init', '-q'); fs.writeFileSync(path.join(main, '.mcp.json'), JSON.stringify(MCP)); git('add', '.mcp.json'); git('commit', '-qm', 'a'); git('worktree', 'add', '-q', '--detach', wt);
+  const was = process.env.AUTOSPLIT_CLAUDE_JSON; process.env.AUTOSPLIT_CLAUDE_JSON = path.join(dir, 'none.json');
+  try {
+    assert.deepStrictEqual(C.mcpUnanswered(wt), ['sig-up']);
+    C.approveMcp(wt, ['sig-up']);
+    assert.ok(fs.existsSync(path.join(wt, '.claude', 'settings.local.json')), 'approval written in the worktree');
+    assert.ok(!fs.existsSync(path.join(main, '.claude', 'settings.local.json')), 'not in the main repo');
+    assert.deepStrictEqual(C.mcpUnanswered(wt), []);
+  } finally { if (was === undefined) delete process.env.AUTOSPLIT_CLAUDE_JSON; else process.env.AUTOSPLIT_CLAUDE_JSON = was; }
+});
+test('W2typing after the handoff keeps the session; closing it then carries on', async () => {
+  // Grace 3 s: the typed prompt's hook is a process of its own, and under load 0.3 s ended the session before it ran.
+  // exitAfterMs stays past the grace, or a wrapper that ignored the typing would still see a clean exit.
+  const home = mkHome({ ...WR, wrapGraceSeconds: 3 }); const repo = gitRepo(home);
+  await wrapRun(home, [{ arm: true, handoff: H(repo, 'T2'), typed: 1, exitAfterMs: 4500 }, { handoff: H(repo, '', 'done') }]);
+  assert.deepStrictEqual(exits(home), [0], 'the owner session ended by itself, not killed after the grace');
+  assert.strictEqual(chains(home)[0].status, 'done');
+  assert.strictEqual(calls(home).length, 2);
+});
+test('W2b lines with no timestamp after the handoff do not keep the session: the work continues', async () => {
+  // The idle owner session gets a metadata line every 200 ms (Remote Control, cost meter): the file time never rests, so a
+  // grace that counted it never ran out. 30 s limit: the wrapper needs the 1 s grace plus two session starts.
+  const home = mkHome({ ...WR, wrapGraceSeconds: 1 }); const repo = gitRepo(home);
+  await wrapRun(home, [{ arm: true, handoff: H(repo, 'T2'), metaEveryMs: 200 }, { handoff: H(repo, '', 'done') }], ['--', 'start'], 30000);
   assert.strictEqual(chains(home)[0].status, 'done');
   assert.strictEqual(calls(home).length, 2);
 });
@@ -611,7 +1262,7 @@ test('W3 closing a continuation yourself stops the chain (it does not restart be
 });
 test('W4 a chain whose terminal was closed is stopped, never continued unseen', async () => {
   const home = mkHome(VIS); const repo = gitRepo(home);
-  const id = seedChain(home, repo, { status: 'running', host: { wrap: 'w', pid: 999999, terminal: 'console' } });
+  const id = seedChain(home, repo, { status: 'running', host: { wrap: 'w', pid: 999999, terminal: 'console', closedBy: 'window' } });
   await conduct(home, [{ handoff: H(repo, '', 'done') }]);
   const c = one(home, id);
   assert.strictEqual(c.status, 'stopped'); assert.match(c.reason, /terminal was closed/);
@@ -644,6 +1295,152 @@ test('lib: limitResetAt parses epoch and clock forms', () => {
   const t = limitResetAt("You've hit your limit · resets 5pm", cfg);
   assert.strictEqual(new Date(t - 60e3).getHours(), 17);
   assert.ok(Math.abs(limitResetAt('nothing', cfg) - (Date.now() + 30 * 60e3)) < 5000);
+  const w = new Date(limitResetAt("You've hit your weekly limit · resets Nov 9, 5pm (Europe/London)", cfg) - 60e3);
+  assert.deepStrictEqual([w.getMonth(), w.getDate(), w.getHours()], [10, 9, 17]);
+  assert.ok(w.getTime() > Date.now(), 'a date already past means next year');
+});
+
+// Incident 2026-11-07: Traycer agents' accepted handoffs never continued.
+test('AC1 a handoff records the account of the session, and the continuation runs on it', () => {
+  const home = mkHome(); const t = mkTranscript(home, [60000, 205000]);
+  post(home, t);
+  writeHandoff(home, 'S1', goodHandoff(home));
+  stop(home, t, {}, { CLAUDE_CONFIG_DIR: 'C:/profile-a' });
+  assert.strictEqual(chains(home)[0].configDir, 'C:/profile-a');
+  const { childEnv } = require('../conductor');
+  assert.strictEqual(childEnv({ id: 'c', configDir: 'C:/profile-a' }, 1).CLAUDE_CONFIG_DIR, 'C:/profile-a');
+  const was = process.env.CLAUDE_CONFIG_DIR; process.env.CLAUDE_CONFIG_DIR = 'C:/inherited-by-the-conductor';
+  try { assert.strictEqual(childEnv({ id: 'c', configDir: null }, 1).CLAUDE_CONFIG_DIR, undefined); } finally { if (was === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = was; }
+});
+test('AC2 trust is read from and written to the account of the chain, not ~/.claude.json', () => {
+  const dir = tmpDir('autosplit-test-'); const prof = path.join(dir, 'prof'); const folder = path.join(dir, 'plain'); fs.mkdirSync(prof); fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(prof, '.claude.json'), '{"projects":{}}'); fs.writeFileSync(path.join(dir, '.claude.json'), '{"projects":{}}');
+  const js = `const C=require(${JSON.stringify(path.join(ROOT, 'conductor.js'))});console.log(C.ensureTrusted({id:'c',cwd:process.argv[1],configDir:process.argv[2]},{autoTrustFolders:true}))`;
+  const env = { ...process.env, AUTOSPLIT_HOME: mkHome(), USERPROFILE: dir, HOME: dir }; delete env.AUTOSPLIT_CLAUDE_JSON;
+  assert.strictEqual(execFileSync(process.execPath, ['-e', js, folder, prof], { env, encoding: 'utf8' }).trim(), 'true');
+  assert.ok(JSON.parse(fs.readFileSync(path.join(prof, '.claude.json'), 'utf8')).projects[folder.replace(/\\/g, '/')].hasTrustDialogAccepted);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(dir, '.claude.json'), 'utf8')).projects, {});
+});
+// Measured 2026-11-11 with six real visible starts of Claude Code 2.1.322 on the terminal account (window text read from the
+// console buffer): the trust entry is looked up by the exact key Claude Code writes - forward slashes, the folder's own
+// case. A plain folder whose parent held the entry in that form started without the dialog (also with the home folder as
+// the only accepted parent); the same entry keyed with backslashes, or in lower case, showed "Quick safety check" for the
+// child and for the folder itself. The harness-managed profile holds its home folder as "C:\\Users\\...", which folderTrusted counted as accepted, so a chain started into the dialog: a "no prompt" start.
+test('TR1 folder trust counts only an entry keyed the way Claude Code reads it; an accepted parent covers a plain folder', () => {
+  const dir = tmpDir('autosplit-test-'); const prof = path.join(dir, 'prof'); const parent = path.join(dir, 'Parent'); const child = path.join(parent, 'child');
+  fs.mkdirSync(prof); fs.mkdirSync(child, { recursive: true });
+  const C = require('../conductor'); const file = path.join(prof, '.claude.json'); const fwd = (p) => p.replace(/\\/g, '/');
+  const withEntry = (key, fn) => { fs.writeFileSync(file, JSON.stringify({ projects: { [key]: { hasTrustDialogAccepted: true } } })); return fn(); };
+  const was = process.env.AUTOSPLIT_CLAUDE_JSON; delete process.env.AUTOSPLIT_CLAUDE_JSON;
+  try {
+    assert.strictEqual(withEntry(fwd(parent), () => C.folderTrusted(child, prof)), true, 'parent accepted in the form Claude Code reads: the child does not ask');
+    assert.strictEqual(withEntry(fwd(parent), () => C.folderTrusted(parent, prof)), true);
+    assert.strictEqual(withEntry(fwd(child), () => C.folderTrusted(parent, prof)), false, 'a child entry does not cover its parent');
+    assert.strictEqual(withEntry(fwd(parent).toLowerCase(), () => C.folderTrusted(parent, prof)), false, 'lower-case key: Claude Code asks');
+    if (process.platform === 'win32') {
+      assert.strictEqual(withEntry(parent, () => C.folderTrusted(child, prof)), false, 'backslash key on the parent: Claude Code asks');
+      assert.strictEqual(withEntry(parent, () => C.folderTrusted(parent, prof)), false, 'backslash key on the folder itself: Claude Code asks');
+      // autoTrustFolders then writes the entry Claude Code reads, beside the stale one
+      // (in a child with its own AUTOSPLIT_HOME: ensureTrusted logs, and the machine's conductor.log is not the test's)
+      const js = `const C=require(${JSON.stringify(path.join(ROOT, 'conductor.js'))});console.log(C.ensureTrusted({id:'c',cwd:process.argv[1],configDir:process.argv[2]},{autoTrustFolders:true}))`;
+      const env = { ...process.env, AUTOSPLIT_HOME: mkHome() }; delete env.AUTOSPLIT_CLAUDE_JSON;
+      assert.strictEqual(withEntry(parent, () => execFileSync(process.execPath, ['-e', js, child, prof], { env, encoding: 'utf8' }).trim()), 'true');
+      const p = JSON.parse(fs.readFileSync(file, 'utf8')).projects;
+      assert.ok(p[fwd(child)].hasTrustDialogAccepted && p[parent].hasTrustDialogAccepted);
+    }
+  } finally { if (was !== undefined) process.env.AUTOSPLIT_CLAUDE_JSON = was; }
+});
+// Measured 2026-11-17: two chains in a project's .claude/worktrees/<name>
+// got "no prompt" on all 3 tries each, and Claude Code never wrote a transcript there. The worktree's own
+// entry was accepted (autosplit wrote it), but the MAIN repo held hasTrustDialogAccepted: false. Worktree chains whose main
+// repo was accepted (in two other projects) started fine. So a git worktree is only
+// trusted when its main repo is, and autoTrustFolders must accept the main repo too.
+test('TR2 a git worktree counts as trusted only when its main repo is; autoTrustFolders accepts the main repo', () => {
+  const dir = tmpDir('autosplit-test-'); const prof = path.join(dir, 'prof'); const main = path.join(dir, 'Main'); const wt = path.join(main, '.claude', 'worktrees', 'wt');
+  fs.mkdirSync(prof); fs.mkdirSync(main);
+  const git = (...a) => execFileSync('git', ['-C', main, '-c', 'user.email=t@t', '-c', 'user.name=t', ...a], { stdio: 'ignore' });
+  git('init', '-q'); fs.writeFileSync(path.join(main, 'a.txt'), 'a'); git('add', 'a.txt'); git('commit', '-qm', 'a'); git('worktree', 'add', '-q', '--detach', wt);
+  const C = require('../conductor'); const file = path.join(prof, '.claude.json'); const fwd = (p) => p.replace(/\\/g, '/');
+  const write = (o) => fs.writeFileSync(file, JSON.stringify({ projects: o }));
+  const was = process.env.AUTOSPLIT_CLAUDE_JSON; delete process.env.AUTOSPLIT_CLAUDE_JSON;
+  try {
+    write({ [fwd(wt)]: { hasTrustDialogAccepted: true }, [fwd(main)]: { hasTrustDialogAccepted: false } });
+    assert.strictEqual(C.folderTrusted(wt, prof), false, 'worktree accepted, main repo not: Claude Code asks');
+    write({ [fwd(main)]: { hasTrustDialogAccepted: true } });
+    assert.strictEqual(C.folderTrusted(wt, prof), true, 'main repo accepted covers its worktree');
+    write({ [fwd(wt)]: { hasTrustDialogAccepted: true }, [fwd(main)]: { hasTrustDialogAccepted: false } });
+    const js = `const C=require(${JSON.stringify(path.join(ROOT, 'conductor.js'))});console.log(C.ensureTrusted({id:'c',cwd:process.argv[1],configDir:process.argv[2]},{autoTrustFolders:true}))`;
+    const env = { ...process.env, AUTOSPLIT_HOME: mkHome() }; delete env.AUTOSPLIT_CLAUDE_JSON;
+    assert.strictEqual(execFileSync(process.execPath, ['-e', js, wt, prof], { env, encoding: 'utf8' }).trim(), 'true');
+    assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).projects[fwd(main)].hasTrustDialogAccepted, true, 'main repo accepted');
+  } finally { if (was !== undefined) process.env.AUTOSPLIT_CLAUDE_JSON = was; }
+});
+test('AC3 a limit in the weekly wording waits for the reset instead of failing the chain', () => {
+  const src = fs.readFileSync(CONDUCTOR, 'utf8');
+  const re = new RegExp(src.match(/if \(\/(usage limit[^\n]*?)\/i\.test\(text\)/)[1], 'i');
+  assert.ok(re.test("You've hit your weekly limit · resets Nov 9, 5pm"));
+});
+test('AC4 a session silent past strandedMinutes stops holding its folder, for chains that recorded an account', () => {
+  const home = mkHome(); const { folderHold, silentSince } = require('../conductor'); const cfg = { strandedMinutes: 125 };
+  const holder = (sid, agoMin) => {
+    const t = path.join(home, sid + '.jsonl');
+    fs.writeFileSync(t, JSON.stringify({ type: 'assistant', timestamp: new Date(Date.now() - agoMin * 60e3).toISOString() }) + '\n{"type":"summary"}\n');
+    const L = require('../lib'); L.saveState(sid, { transcript: t });
+    return { id: 'h' + sid, cwd: home, status: 'running', runs: [{ n: 1, sid, startedAt: 1 }] };
+  };
+  const fresh = { id: 'n', cwd: home, configDir: null }, old = { id: 'o', cwd: home };
+  const quiet = holder('A4Q', 41 * 60), active = holder('A4A', 10);
+  assert.ok(silentSince(quiet, cfg)); assert.strictEqual(silentSince(active, cfg), null);
+  assert.strictEqual(folderHold(fresh, [quiet], cfg), null);
+  assert.match(folderHold(old, [quiet], cfg), /waits for chain hA4Q, silent since/);
+  assert.match(folderHold(fresh, [active], cfg), /waits for chain hA4A in this folder/);
+  assert.match(folderHold(fresh, [{ id: 'nolog', cwd: home, status: 'running', runs: [] }], cfg), /waits for chain nolog/, 'no run yet: holds');
+  assert.strictEqual(folderHold({ id: 'e', cwd: path.join(home, 'elsewhere'), configDir: null }, [active], cfg), null);
+});
+
+// RD2 (2026-12-08): a chain queued into a folder where a wrapper ran another chain waited 43-99 min, then started in the 1-2 s
+// between two of that chain's runs, beside its next run: two sessions in one checkout (52af + 74dd, 7a2a + 3705, 0965 + 3682).
+test('FT3 a folder hold is logged once per chain and holder, again when it changes or after the folder was free', () => {
+  const home = mkHome();
+  const js = `const C=require(${JSON.stringify(CONDUCTOR)});const c={id:'cX',cwd:'D:/x'};C.noteHold(c,'waits for chain A in this folder');C.noteHold(c,'waits for chain A in this folder');C.noteHold(c,null);C.noteHold(c,'waits for chain A in this folder');C.noteHold(c,'waits its turn in this folder: chain B has waited longer','wrap');`;
+  const r = spawnSync(process.execPath, ['-e', js], { env: { ...process.env, AUTOSPLIT_HOME: home }, encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  const cond = fs.readFileSync(path.join(home, 'logs', 'conductor.log'), 'utf8');
+  assert.strictEqual((cond.match(/chain cX waits for chain A in this folder \(D:\/x\)/g) || []).length, 2, cond);
+  assert.match(fs.readFileSync(path.join(home, 'logs', 'wrap.log'), 'utf8'), /chain cX waits its turn in this folder: chain B has waited longer/);
+});
+
+test('FT4 the wrapper checks the folder before it starts its next session', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'wrap.js'), 'utf8');
+  const body = src.slice(src.indexOf('async function runChain'));
+  const hold = body.indexOf('C.folderHold(c, L.listChains(), cfg)');
+  assert.ok(hold > 0, 'runChain asks folderHold');
+  assert.ok(hold < body.indexOf('C.launch(c, cfg, true)'), 'before it launches');
+});
+
+test('FT6 the conductor does not start a chain while a hosted chain that waited longer is ready in its folder, and logs why', async () => {
+  const home = mkHome(); const repo = gitRepo(home);
+  // A wrapper that is alive and about to start its next session (its pid is a stand-in process; conduct() ends it).
+  const host = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  try {
+    const w = seedChain(home, repo, { createdAt: Date.now() - 600e3, host: { wrap: 'ft6', pid: host.pid, since: Date.now(), marksClose: true } });
+    const b = seedChain(home, repo);
+    const held = () => /waits its turn in this folder: chain /.test(one(home, b).reason || '');
+    await conduct(home, [{ handoff: H(repo, '', 'done') }], 30000, held);
+    assert.ok(held(), one(home, b).reason);
+    assert.strictEqual(one(home, b).runs.length, 0, 'b did not start beside it');
+    assert.ok(fs.readFileSync(path.join(home, 'logs', 'conductor.log'), 'utf8').includes(`chain ${b} waits its turn in this folder: chain ${w} has waited longer`));
+  } finally { try { host.kill(); } catch {} }
+});
+
+test('FT5 the handoff message says when another chain holds the folder', () => {
+  const home = mkHome(); const t = mkTranscript(home, [60000, 205000]);
+  fs.writeFileSync(path.join(home, 'chains', 'c202601010000-aaaa.json'), JSON.stringify({ id: 'c202601010000-aaaa', createdAt: 1, cwd: home, configDir: null, status: 'queued', runs: [], queue: [{ title: 'other' }] }));
+  post(home, t);
+  writeHandoff(home, 'S1', goodHandoff(home));
+  const r = stop(home, t);
+  assert.match(r.systemMessage, /will continue "Step 2" automatically/);
+  assert.match(r.systemMessage, /It waits first: chain \S+ waits its turn in this folder: chain c202601010000-aaaa has waited longer/);
 });
 
 // ---------------------------------------------------------------- bridge continuations
@@ -791,6 +1588,43 @@ test('H33 a bridge continuation must hand off; continue -> it starts the next on
   c = chains(home)[0];
   assert.strictEqual(c.status, 'done');
   assert.strictEqual(c.summary, 'all done, commit def5678');
+});
+// A chain whose app session K1 hands off `next`.
+function bridgeHandsOff(home, next) {
+  const { t, r } = bridgeOrigin(home);
+  bridged(home, 'S1', 'session_01K1'); bstop(home, t);
+  bups(home, 'K1', argsOf(r.reason).prompt);
+  writeHandoff(home, 'K1', goodHandoff(home, { next }));
+  return bstop(home, mkTranscript(home, [90000, 120000], 'K1.jsonl'), 'K1');
+}
+const inAnHour = () => new Date(Date.now() + 3600e3).toISOString();
+const item = (title, extra) => ({ title, prompt: 'Do this work in this folder, see docs/BACKLOG.md.', ...extra });
+test('IN6 app continuation: independent work is the next app session while next[0] waits', () => {
+  const home = mkHome({ closePreviousAfterSeconds: null });
+  const r = bridgeHandsOff(home, [item('READ THE RENDER', { not_before: inAnHour() }), item('OTHER WORK', { independent: true })]);
+  assert.match(argsOf(r.reason).prompt, /YOUR TASK: OTHER WORK/);
+  const c = chains(home)[0];
+  assert.deepStrictEqual(c.queue.map((x) => x.title), ['OTHER WORK', 'READ THE RENDER']);
+  assert.strictEqual(c.notBefore, null);
+});
+test('IN7 the first handoff from the app that can only wait starts no app session: the conductor waits', () => {
+  const home = mkHome(); const t = mkTranscript(home, [60000, 205000]); post(home, t);
+  const h = goodHandoff(home); h.next = [item('READ THE RENDER', { not_before: inAnHour() })];
+  writeHandoff(home, 'S1', h);
+  const r = bstop(home, t);
+  assert.doesNotMatch(JSON.stringify(r || {}), /create_session/);
+  const c = chains(home)[0];
+  assert.deepStrictEqual([c.host, c.status], [null, 'queued']);
+  assert.ok(c.notBefore > Date.now());
+});
+test('IN8 app continuation: nothing ready, no app session; the wait goes to the conductor', () => {
+  const home = mkHome({ closePreviousAfterSeconds: null });
+  const r = bridgeHandsOff(home, [item('READ THE RENDER', { not_before: inAnHour(), wait_for: { job: 'render r8' } })]);
+  assert.ok(!r || r.decision !== 'block', JSON.stringify(r));
+  const c = chains(home)[0];
+  assert.deepStrictEqual([c.host, c.status, c.waitFor && c.waitFor.job], [null, 'queued', 'render r8']);
+  assert.ok(c.notBefore > Date.now());
+  assert.match(require(CONDUCTOR).waitHold(c, { waitMaxHours: 12, waitPollSeconds: 30, jobCommand: null }), /handoff says not before/);
 });
 test('H33b bridge chain session cap: no create_session past maxSessionsPerChain', () => {
   const home = mkHome({ maxSessionsPerChain: 1, closePreviousAfterSeconds: null }); const { t, r } = bridgeOrigin(home); const a = argsOf(r.reason);
@@ -976,7 +1810,7 @@ test('N1 folders that differ only by case are different folders on Linux, the sa
   assert.strictEqual(normDir('/x/App', 'darwin'), normDir('/x/app', 'darwin'));
   assert.strictEqual(normDir('/x/app/', 'linux'), normDir('/x/app', 'linux'));
 });
-test('I3 the install scripts stay portable: Windows tools only behind a platform check', () => {
+test('I10 the install scripts stay portable: Windows tools only behind a platform check', () => {
   const src = fs.readFileSync(path.join(ROOT, 'install.js'), 'utf8');
   const guard = src.indexOf("if (process.platform !== 'win32') { say('4/5 no scheduled task needed here");
   assert.ok(guard >= 0, 'the scheduled task step returns early off Windows');
@@ -990,7 +1824,7 @@ test('I3 the install scripts stay portable: Windows tools only behind a platform
   }
   assert.match(fs.readFileSync(path.join(ROOT, 'test', 'e2e-wrap.sh'), 'utf8'), /if command -v cmd\.exe/);
 });
-test('I1 install, re-install and uninstall work from a folder with any name and keep the user\'s own lines', () => {
+test('I8 install, re-install and uninstall work from a folder with any name and keep the user\'s own lines', () => {
   const box = fs.mkdtempSync(path.join(os.tmpdir(), 'autosplit-i1-'));
   const dir = path.join(box, 'some-unrelated-name'); const hm = path.join(box, 'home');
   fs.mkdirSync(path.join(dir, 'docs'), { recursive: true }); fs.mkdirSync(path.join(hm, '.claude'), { recursive: true });
@@ -1017,8 +1851,565 @@ test('I1 install, re-install and uninstall work from a folder with any name and 
   const text = fs.readFileSync(md, 'utf8');
   assert.match(text, /my existing rules/); assert.doesNotMatch(text, /autosplit:begin/);
 });
-test('I2 the installer preflight asks for tap, the only format its result parser reads', () => {
+test('I9 the installer preflight asks for tap, the only format its result parser reads', () => {
   const src = fs.readFileSync(path.join(ROOT, 'install.js'), 'utf8');
   assert.match(src, /spawnSync\(process\.execPath, \['--test', '--test-reporter=tap',/);
   assert.match(src, /\/# pass \(\\d\+\)/);
+});
+// ---------------------------------------------------------------- a continuation that has not started (docs/DESIGN.md "A continuation that has not started")
+// Measured 2026-11-03: chain a8bc's part 6 sat PENDING 5.5 h and then started; its chain said "running" all along.
+function unstartedChain(home, minutesAgo, extra = {}) {
+  const c = { id: 'cu', status: 'running', cwd: home, origin: 'X', queue: [{ title: 'Level 7' }], createdAt: 1, runs: [{ n: 3, sessionId: 'session_abc', startedAt: Date.now() - minutesAgo * 60e3, bridge: true, local: null }], host: { bridge: 'session_abc', n: 3, from: 'P', asked: 1 }, ...extra };
+  fs.writeFileSync(path.join(home, 'chains', 'cu.json'), JSON.stringify(c));
+}
+const newSession = (home, sid, cwd = home) => hook(home, { hook_event_name: 'UserPromptSubmit', session_id: sid, transcript_path: 'x', cwd, prompt: 'hi' }, { CLAUDE_PROJECT_DIR: '' });
+const contextOf = (r) => (r && r.hookSpecificOutput && r.hookSpecificOutput.additionalContext) || '';
+
+const statusOf = (home) => spawnSync(process.execPath, [path.join(ROOT, 'autosplit.js'), 'status'], { encoding: 'utf8', env: { ...process.env, AUTOSPLIT_HOME: home } }).stdout;
+test('H52 an unrelated new session hears nothing about a continuation that has not started', () => {
+  const home = mkHome();
+  unstartedChain(home, 45);
+  assert.strictEqual(newSession(home, 'N1', os.tmpdir()), null);
+  assert.strictEqual(newSession(home, 'N2'), null, 'in the same folder too');
+});
+test('H54 status does not call a continuation that started "not started"', () => {
+  const home = mkHome();
+  unstartedChain(home, 45, { host: { bridge: 'session_abc', n: 3, from: 'P', asked: 1, local: 'L1' } });
+  assert.doesNotMatch(statusOf(home), /NOT STARTED/);
+});
+test('H55 a late start still claims its chain, and status stops calling it not started', () => {
+  const home = mkHome();
+  unstartedChain(home, 330);
+  assert.match(statusOf(home), /NOT STARTED/);
+  const r = bups(home, 'LATE', '[autosplit] Automatic continuation: chain cu, session 3 of 16');
+  assert.match(contextOf(r), /You are automatic continuation 3/);
+  assert.doesNotMatch(statusOf(home), /NOT STARTED/);
+});
+test('H56 unstartedAfterMinutes null turns the status line off', () => {
+  const off = mkHome({ unstartedAfterMinutes: null });
+  unstartedChain(off, 45);
+  assert.doesNotMatch(statusOf(off), /NOT STARTED/);
+});
+test('H57 status names the continuation that has not started, and the session of a bridge run', () => {
+  const home = mkHome();
+  unstartedChain(home, 45);
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'autosplit.js'), 'status'], { encoding: 'utf8', env: { ...process.env, AUTOSPLIT_HOME: home } });
+  assert.match(r.stdout, /cu {2}running, NOT STARTED for 45 min/);
+  assert.match(r.stdout, /last session: session_abc/);
+});
+// DESIGN "A continuation that has not started" (2026-11-03) ended with "Getting out of that is not built": stop waited for
+// a session that never started, and retry refused a running chain, so the chain read "running" for good.
+test('H58 stop ends a chain whose app continuation never started; retry then queues it again; a late start claims nothing', () => {
+  const cli = (home, ...a) => spawnSync(process.execPath, [path.join(ROOT, 'autosplit.js'), ...a], { encoding: 'utf8', env: { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_NO_CONDUCTOR: '1', CLAUDE_CODE_ENVIRONMENT_KIND: '', AUTOSPLIT_CHAIN: '' } });
+  const home = mkHome();
+  unstartedChain(home, 45);
+  const r = cli(home, 'stop', 'cu');
+  assert.match(r.stdout, /never started/, r.stdout + r.stderr);
+  let c = one(home, 'cu');
+  assert.strictEqual(c.status, 'stopped');
+  assert.match(c.reason, /session_abc never started/);
+  assert.strictEqual(c.runs[0].outcome, 'unstarted'); assert.ok(c.runs[0].endedAt);
+  assert.strictEqual(c.queue.length, 1, 'the work is kept for a retry');
+  // the session shows up after all: it does not take the stopped chain back
+  assert.doesNotMatch(contextOf(bups(home, 'LATE', '[autosplit] Automatic continuation: chain cu, session 3 of 16')), /You are automatic continuation/);
+  assert.strictEqual(one(home, 'cu').status, 'stopped');
+  assert.match(cli(home, 'retry', 'cu').stdout, /queued/);
+  c = one(home, 'cu');
+  assert.strictEqual(c.status, 'queued'); assert.strictEqual(c.host, null);
+  // a continuation that DID start is still left to finish: stop waits for it
+  const home2 = mkHome();
+  unstartedChain(home2, 45);
+  bups(home2, 'ONTIME', '[autosplit] Automatic continuation: chain cu, session 3 of 16');
+  assert.match(cli(home2, 'stop', 'cu').stdout, /will stop after the current session/);
+  assert.strictEqual(one(home2, 'cu').status, 'running');
+});
+
+// Piped, node --test prints the spec reporter, which the preflight's parser cannot read, so install
+// refused every time with 'test suite failed' and no test named. Runs the real preflight on a copy with a stub suite.
+function preflightOn(stubTest) {
+  const dir = tmpDir('autosplit-preflight-');
+  for (const f of ['install.js', 'lib.js', 'hook.js', 'conductor.js', 'autosplit.js', 'wrap.js', 'terminals.js']) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
+  fs.mkdirSync(path.join(dir, 'test'));
+  fs.writeFileSync(path.join(dir, 'test', 'autosplit.test.js'), `const test = require('node:test');\n${stubTest}\n`);
+  // A home of its own too: if --preflight-only ever stopped stopping, it would rewire the real settings.json and task.
+  const fakeHome = tmpDir('autosplit-preflight-home-');
+  const env = { ...process.env, AUTOSPLIT_HOME: mkHome(), USERPROFILE: fakeHome, HOME: fakeHome };
+  delete env.NODE_TEST_CONTEXT; // set by this suite's own runner; a real install has none, and it changes the child's output
+  return spawnSync(process.execPath, [path.join(dir, 'install.js'), '--preflight-only'], { encoding: 'utf8', env });
+}
+
+test('I1 preflight reads the result of a passing suite', () => {
+  const r = preflightOn("test('fine', () => {});");
+  assert.match(r.stdout, /tests: 1 passed, 0 failed/, r.stdout + r.stderr);
+  assert.strictEqual(r.status, 0);
+});
+
+// --rule-only (2026-11-06): after docs/CLAUDE-RULE.md changes, step 5 alone must re-render the section in ~/.claude/CLAUDE.md,
+// keep everything outside the markers, and touch neither settings.json (hooks), the scheduled task nor config.json.
+test('I3 --rule-only re-renders the CLAUDE.md section and touches nothing else', () => {
+  const dir = tmpDir('autosplit-ruleonly-');
+  const claudeDir = path.join(dir, '.claude');
+  fs.mkdirSync(claudeDir, { recursive: true });
+  fs.writeFileSync(path.join(claudeDir, 'CLAUDE.md'), '# mine\n\nkeep this line\n\n<!-- autosplit:begin -->\nold rule text\n<!-- autosplit:end -->\n');
+  const home = mkHome({ ownerName: 'Alex' });
+  const cfgBefore = fs.readFileSync(path.join(home, 'config.json'), 'utf8');
+  const env = { ...process.env, AUTOSPLIT_HOME: home, USERPROFILE: dir, HOME: dir }; // os.homedir() reads USERPROFILE on Windows, HOME elsewhere
+  delete env.NODE_TEST_CONTEXT;
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'install.js'), '--rule-only'], { encoding: 'utf8', env });
+  assert.strictEqual(r.status, 0, r.stdout + r.stderr);
+  const md = fs.readFileSync(path.join(claudeDir, 'CLAUDE.md'), 'utf8');
+  assert.match(md, /^# mine\n\nkeep this line\n/, 'text outside the markers is kept');
+  assert.ok(!md.includes('old rule text'), 'the old section is replaced');
+  assert.match(md, /A chain continues while work remains \(Alex\)/, 'the rendered rule carries the continue paragraph with the owner name');
+  assert.strictEqual((md.match(/<!-- autosplit:begin -->/g) || []).length, 1);
+  assert.strictEqual((md.match(/<!-- autosplit:end -->/g) || []).length, 1);
+  assert.ok(!fs.existsSync(path.join(claudeDir, 'settings.json')), 'hooks were not wired');
+  assert.strictEqual(fs.readFileSync(path.join(home, 'config.json'), 'utf8'), cfgBefore, 'config.json untouched');
+  assert.doesNotMatch(r.stdout, /[1-4]\/5/, 'steps 1-4 did not run');
+  assert.match(r.stdout, /5\/5 rule written to/);
+  assert.ok(fs.readdirSync(path.join(claudeDir, 'backups')).some((f) => f.startsWith('CLAUDE.md.before-autosplit-')), 'a backup of CLAUDE.md was kept');
+});
+
+// With approveContinuation on, a fresh install had the hooks but neither the two allow rules nor the
+// PermissionRequest entry, so every app continuation stopped at an approval card until they were added by hand.
+test('I4 install writes the two allow rules and the PermissionRequest entry only when approveContinuation is on', () => {
+  const dir = tmpDir('autosplit-install-');
+  const claudeDir = path.join(dir, '.claude');
+  fs.mkdirSync(claudeDir, { recursive: true });
+  const settings = path.join(claudeDir, 'settings.json');
+  const before = { permissions: { allow: ['Bash(ls:*)', 'mcp__claude-code-remote__create_session'], deny: ['Agent'] }, hooks: { PermissionRequest: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'node other.js' }] }] } };
+  // off (the default): nothing about the session tools is written
+  fs.writeFileSync(settings, JSON.stringify(before));
+  const offHome = mkHome({ ownerName: 'Alex' });
+  const offEnv = { ...process.env, AUTOSPLIT_HOME: offHome, USERPROFILE: dir, HOME: dir };
+  delete offEnv.NODE_TEST_CONTEXT;
+  const off = spawnSync(process.execPath, [path.join(ROOT, 'install.js'), '--skip-tests', '--no-task'], { encoding: 'utf8', env: offEnv });
+  assert.strictEqual(off.status, 0, off.stdout + off.stderr);
+  const sOff = JSON.parse(fs.readFileSync(settings, 'utf8'));
+  assert.deepStrictEqual(sOff.permissions.allow, before.permissions.allow, 'no allow rule added by default');
+  assert.deepStrictEqual(sOff.hooks.PermissionRequest.map((g) => g.matcher), ['Bash'], 'no PermissionRequest entry by default');
+  fs.writeFileSync(settings, JSON.stringify(before));
+  const home = mkHome({ ownerName: 'Alex', approveContinuation: true });
+  const env = { ...process.env, AUTOSPLIT_HOME: home, USERPROFILE: dir, HOME: dir };
+  delete env.NODE_TEST_CONTEXT;
+  const install = (...args) => { const r = spawnSync(process.execPath, [path.join(ROOT, 'install.js'), '--skip-tests', '--no-task', ...args], { encoding: 'utf8', env }); assert.strictEqual(r.status, 0, r.stdout + r.stderr); return r.stdout; };
+  const read = () => JSON.parse(fs.readFileSync(settings, 'utf8'));
+  const ours = (s) => (s.hooks.PermissionRequest || []).filter((g) => g.hooks.some((h) => /autosplit[\\/]permission-request\.js|permission-request\.js"/.test(h.command)));
+  const out = install();
+  for (let i = 0; i < 2; i++) { // the second pass is a re-install: nothing doubles
+    const s = read();
+    assert.deepStrictEqual(s.permissions.allow, ['Bash(ls:*)', 'mcp__claude-code-remote__create_session', 'mcp__claude-code-remote__archive_session']);
+    assert.deepStrictEqual(s.permissions.deny, ['Agent']);
+    assert.strictEqual(ours(s).length, 1, JSON.stringify(s.hooks.PermissionRequest));
+    assert.strictEqual(ours(s)[0].matcher, 'mcp__claude-code-remote__(create_session|archive_session)');
+    assert.ok(fs.existsSync(ours(s)[0].hooks[0].command.replace(/^node "|"$/g, '')), 'the command names a file that exists');
+    assert.ok(s.hooks.PermissionRequest.some((g) => g.matcher === 'Bash'), 'another PermissionRequest hook is kept');
+    assert.ok(s.hooks.Stop && s.hooks.SessionStart, 'the session hooks are wired too');
+    install();
+  }
+  assert.match(out, /allow rules? added: mcp__claude-code-remote__archive_session\b/);
+  install('--uninstall');
+  const s = read();
+  assert.strictEqual(ours(s).length, 0, 'uninstall removes the PermissionRequest entry');
+  assert.ok(s.hooks.PermissionRequest.some((g) => g.matcher === 'Bash'));
+  assert.ok(s.permissions.allow.includes('mcp__claude-code-remote__create_session'), 'allow rules are the owner\'s: uninstall leaves them');
+});
+
+test('I2 preflight refuses a failing suite and names the failing test', () => {
+  const r = preflightOn("test('fine', () => {});\ntest('broken one', () => { throw new Error('no'); });");
+  assert.notStrictEqual(r.status, 0);
+  assert.match(r.stdout + r.stderr, /test suite failed/);
+  assert.match(r.stdout + r.stderr, /not ok \d+ - broken one/);
+});
+
+// ---------------------------------------------------------------- every session: stranded sessions and the phone pointer (Alex)
+const PHONE = { CLAUDE_CODE_ENVIRONMENT_KIND: 'bridge' };
+const BG_RUNNING = { background_tasks: [{ id: 'b1', status: 'running' }] };
+function armedSession(home) {
+  const t = mkTranscript(home, [60000, 205000]);
+  fs.appendFileSync(t, JSON.stringify({ type: 'user', message: { role: 'user', content: 'Finish sending my print' } }) + '\n');
+  post(home, t);
+  return t;
+}
+test('SR1 past the limit, background job at Stop: one recovery chain waits, naming the transcript and the goal', () => {
+  const home = mkHome(); const t = armedSession(home);
+  assert.strictEqual(stop(home, t, BG_RUNNING), null, 'still no demand while the job runs');
+  assert.strictEqual(stop(home, t, BG_RUNNING), null);
+  const all = chains(home);
+  assert.strictEqual(all.length, 1, 'a second Stop adds no second chain');
+  assert.strictEqual(all[0].status, 'queued');
+  assert.strictEqual(all[0].recovery, true);
+  assert.strictEqual(all[0].goal, 'Finish sending my print');
+  assert.ok(all[0].queue[0].prompt.includes(t), 'the prompt names the old transcript');
+});
+test('SR1b below the limit, background job at Stop: nothing waits', () => {
+  const home = mkHome(); const t = mkTranscript(home, [60000, 100000]);
+  post(home, t);
+  assert.strictEqual(stop(home, t, BG_RUNNING), null);
+  assert.strictEqual(chains(home).length, 0);
+});
+test('SR2 the session comes back and hands off: its handoff replaces the recovery chain', () => {
+  const home = mkHome(); const t = armedSession(home);
+  stop(home, t, BG_RUNNING);
+  post(home, t);
+  writeHandoff(home, 'S1', goodHandoff(home));
+  stop(home, t, { stop_hook_active: true });
+  const all = chains(home);
+  assert.strictEqual(all.length, 1);
+  assert.strictEqual(all[0].recovery, false);
+  assert.strictEqual(all[0].goal, goodHandoff(home).goal);
+});
+test('SR3 the session comes back and says done: the recovery chain never starts', () => {
+  const home = mkHome(); const t = armedSession(home);
+  stop(home, t, BG_RUNNING);
+  post(home, t);
+  writeHandoff(home, 'S1', { ...goodHandoff(home), status: 'done', next: [] });
+  stop(home, t, { stop_hook_active: true });
+  assert.notStrictEqual(chains(home)[0].status, 'queued');
+});
+test('SR4 a recovery chain waits for the long silence, an ordinary chain for the short one', () => {
+  const home = mkHome(); const t = mkTranscript(home, [60000]);
+  const { quiet } = require(CONDUCTOR);
+  const cfg = { quietSeconds: 0, strandedMinutes: 125 };
+  assert.strictEqual(quiet({ quietSince: t }, cfg), true);
+  // The flake of 2026-11-10/11 made certain: a file time ahead of the clock (in real runs by a fraction of a millisecond).
+  const ahead = new Date(Date.now() + 400);
+  fs.utimesSync(t, ahead, ahead);
+  assert.strictEqual(quiet({ quietSince: t }, cfg), true, 'no silence asked for is no wait, whatever the file time');
+  assert.strictEqual(quiet({ quietSince: t }, { ...cfg, quietSeconds: 60 }), false, 'a silence that was asked for is still waited for');
+  assert.strictEqual(quiet({ quietSince: t, recovery: true }, cfg), false);
+  const old = new Date(Date.now() - 126 * 60e3);
+  fs.utimesSync(t, old, old);
+  assert.strictEqual(quiet({ quietSince: t, recovery: true }, cfg), true);
+});
+test('PT1 phone session: the handoff asks for one line naming the next session', () => {
+  const home = mkHome({ appContinuations: false }); const t = armedSession(home);
+  writeHandoff(home, 'S1', goodHandoff(home));
+  const r = stop(home, t, {}, PHONE);
+  assert.strictEqual(r.decision, 'block');
+  assert.ok(r.reason.includes(goodHandoff(home).next[0].title), 'names the next task');
+  assert.strictEqual(chains(home)[0].status, 'queued', 'the chain is queued already');
+  // Alex: the name must be the one the app lists, and the chat must really close (it archives itself).
+  assert.match(r.reason, /named "[^"]+: [^"]+ \(autosplit 1\/\d+\)"/, 'the title the app shows');
+  assert.ok(r.reason.includes(`wait-started ${chains(home)[0].id}`), 'waits for the start in the background');
+  assert.match(r.reason, /archive_session once/);
+});
+test('PT1b the line is asked once: the next Stop ends the session', () => {
+  const home = mkHome({ appContinuations: false }); const t = armedSession(home);
+  writeHandoff(home, 'S1', goodHandoff(home));
+  stop(home, t, {}, PHONE);
+  assert.strictEqual(stop(home, t, { stop_hook_active: true }, PHONE), null);
+  assert.strictEqual(chains(home).length, 1);
+});
+test('PT2 terminal session: no extra line, the terminal shows the notice', () => {
+  const home = mkHome(); const t = armedSession(home);
+  writeHandoff(home, 'S1', goodHandoff(home));
+  const r = stop(home, t);
+  assert.ok(r.systemMessage, 'notice');
+  assert.notStrictEqual(r.decision, 'block');
+});
+test('PT3 a handoff that starts nothing asks for no line', () => {
+  const home = mkHome({ appContinuations: false }); const t = armedSession(home);
+  writeHandoff(home, 'S1', { ...goodHandoff(home), status: 'done', next: [] });
+  const r = stop(home, t, {}, PHONE);
+  assert.ok(!r || r.decision !== 'block');
+});
+const RUN_PHONE = () => ({ ...PHONE, AUTOSPLIT_CHAIN: 'c1', AUTOSPLIT_RUN_STARTED: String(Date.now() - 1000) });
+test('PT4 a phone continuation run is asked for the line once, though every Stop of a run reads the handoff', () => {
+  const home = mkHome({ appContinuations: false }); const t = mkTranscript(home, [60000, 120000]);
+  writeHandoff(home, 'S1', goodHandoff(home));
+  ownRun(home, 'c1', 'S1');
+  const env = RUN_PHONE();
+  const r = stop(home, t, {}, env);
+  assert.strictEqual(r.decision, 'block');
+  assert.match(r.reason, /Continuing in a new session/);
+  assert.match(r.reason, / \(autosplit \d+\/\d+\)"/, 'the title the app shows');
+  assert.doesNotMatch(r.reason, /wait-started/, 'its wrapper archives it with /exit');
+  assert.strictEqual(stop(home, t, { stop_hook_active: true }, env), null);
+});
+test('PT5 a phone continuation run that ends with done asks for no line', () => {
+  const home = mkHome({ appContinuations: false }); const t = mkTranscript(home, [60000, 120000]);
+  writeHandoff(home, 'S1', { ...goodHandoff(home), status: 'done', next: [] });
+  // A real run of c1 (since 6bac7cf an unlisted session is no run, and then the !c check below the guard masked it).
+  ownRun(home, 'c1', 'S1');
+  const r = stop(home, t, {}, RUN_PHONE());
+  assert.ok(!r || r.decision !== 'block');
+});
+// Measured 2026-11-11: the Remote Control server on the local machine was started from inside a conductor run, so every app
+// session it served inherited AUTOSPLIT_CHAIN of that run's chain. hook.js took each app session for a run of that chain:
+// its handoff queued nothing, yet it was told to say "Continuing in a new session in your app".
+// A session is a run of a chain only if the chain lists it as one.
+test('LK1 a session that inherited another run\'s AUTOSPLIT_CHAIN is not that run: its handoff queues its own chain', () => {
+  const home = mkHome(); const t = mkTranscript(home, [60000, 205000]);
+  ownRun(home, 'c1', 'THE-REAL-RUN');
+  const env = RUN_PHONE();
+  hook(home, { hook_event_name: 'PostToolUse', session_id: 'S1', transcript_path: t, cwd: home, permission_mode: 'auto' }, env);
+  writeHandoff(home, 'S1', goodHandoff(home));
+  stop(home, t, {}, env);
+  const mine = chains(home).filter((c) => c.id !== 'c1');
+  assert.strictEqual(mine.length, 1, 'the handoff of S1 was queued as its own chain');
+  assert.strictEqual(mine[0].origin, 'S1');
+});
+test('LK2 the real run of the chain is still a run', () => {
+  const home = mkHome({ appContinuations: false }); const t = mkTranscript(home, [60000, 120000]);
+  ownRun(home, 'c1', 'S1');
+  writeHandoff(home, 'S1', goodHandoff(home));
+  assert.match(stop(home, t, {}, RUN_PHONE()).reason, /Continuing in a new session/);
+  assert.strictEqual(chains(home).filter((c) => c.id !== 'c1').length, 0);
+});
+
+// ---------------------------------------------------------------- a handoff with work left must continue
+// Sessions refused to continue with work left. Measured over 660 handoffs: 60 of 68 "blocked" still had next[] items, 26 of
+// them justified by Claude Code's low-memory stop of a background job ("start it again only when asked"), which sessions read
+// as needing the owner.
+test('G1 status blocked with items in next is refused: the error counts the items and says to use continue', () => {
+  const L = require('../lib'); const home = mkHome();
+  const e = L.validateHandoff(goodHandoff(home, { status: 'blocked', blocked_on_user: ['Alex must pick a colour'] }));
+  assert.strictEqual(e.length, 1, JSON.stringify(e));
+  assert.match(e[0], /"blocked" with 1 item/); assert.match(e[0], /Use "continue"/);
+  assert.deepStrictEqual(L.validateHandoff(goodHandoff(home, { status: 'blocked', next: [], blocked_on_user: ['Alex must pick a colour'] })), []);
+});
+test('G2 status done with items in next is refused', () => {
+  const L = require('../lib'); const home = mkHome();
+  const e = L.validateHandoff(goodHandoff(home, { status: 'done' }));
+  assert.strictEqual(e.length, 1, JSON.stringify(e)); assert.match(e[0], /"done" with 1 item/); assert.match(e[0], /continue/);
+  assert.deepStrictEqual(L.validateHandoff(goodHandoff(home, { status: 'done', next: [] })), []);
+});
+test('G3 status blocked needs a non-empty blocked_on_user string', () => {
+  const L = require('../lib'); const home = mkHome();
+  for (const bou of [undefined, [], ['  '], [3]]) {
+    const e = L.validateHandoff(goodHandoff(home, { status: 'blocked', next: [], blocked_on_user: bou }));
+    assert.strictEqual(e.length, 1, JSON.stringify([bou, e])); assert.match(e[0], /blocked_on_user/);
+  }
+});
+test('G4 the low-memory stop of a background job is never a reason to wait: this continuation is the ask', () => {
+  const L = require('../lib'); const home = mkHome();
+  const reaped = [ // wording from the 26 real handoffs
+    'Claude Code stopped the gate for low memory and said to restart it only when asked. Reply restart.',
+    'The harness stopped both for low memory and said not to restart them unasked.',
+    'Claude Code stopped the shared-test trace because the machine was low on memory, and its notice says to start it again only when asked.',
+    'The render was stopped for low memory; needs Alex\'s word to start again.',
+    'If Claude Code stops the gate for low memory again, do not restart it without Alex\'s word.',
+    'Do not start a stopped command again unless asked, as memory was critically low.',
+    'Claude Code stopped the full gate for low memory while it waited in the queue, so it has never completed. Say go if you want it run again.',
+  ];
+  for (const s of reaped) {
+    const e1 = L.validateHandoff(goodHandoff(home, { status: 'blocked', next: [], blocked_on_user: [s] }));
+    assert.strictEqual(e1.length, 1, JSON.stringify([s, e1])); assert.match(e1[0], /this continuation is the ask/);
+    const e2 = L.validateHandoff(goodHandoff(home, { next: [{ title: 'Run the gate', prompt: `Project X. ${s} Then deploy.`, done_when: 'green' }] }));
+    assert.strictEqual(e2.length, 1, JSON.stringify([s, e2])); assert.match(e2[0], /next\[0\]/); assert.match(e2[0], /this continuation is the ask/);
+  }
+  const fine = [ // ordinary prompts that mention memory stay accepted (measured: 30 continue handoffs give this kind of advice)
+    'If Claude Code stops a job for low memory, record it with issues add and queue it again.',
+    'Check free memory first (19 GB); do not create memory pressure on this shared computer.',
+    'Restart the gate with jobq run --name "x gate" --gb 6 -- node scripts/gate.mjs; it was stopped at 17:10.',
+  ];
+  for (const s of fine) assert.deepStrictEqual(L.validateHandoff(goodHandoff(home, { blocked_on_user: [s], next: [{ title: 'Gate', prompt: `Project X. ${s} Then deploy.` }] })), [], s);
+});
+test('G5 a next item that waits on Alex is refused; a quote of what Alex already said is fine', () => {
+  const L = require('../lib'); const home = mkHome();
+  const waits = [ // titles and prompt heads from real handoffs
+    { title: 'Only if Alex asks: clean-checkout gate and benchmarks row', prompt: 'Project X: run the clean-checkout gate and add the row.' },
+    { title: 'Paint gems-7 once Alex says restart', prompt: 'Project X: render gems-7 through the build script.' },
+    { title: 'Resume level 15 on Alex\'s word', prompt: 'Project X: resume L15 comic t4.' },
+    { title: 'QA-2609', prompt: 'Only when Alex says to resume. Read the top section of docs/BACKLOG.md in C:\\x and run verify-windows.' },
+    { title: 'Retrain', prompt: 'Retrain recognition heads if Alex approves. Read the last two blocks of docs/BACKLOG.md first.' },
+    { title: 'Deploy', prompt: 'Deploy to production once he says go. Project C:\\x, branch main.' },
+  ];
+  for (const n of waits) {
+    const e = L.validateHandoff(goodHandoff(home, { next: [n] }));
+    assert.strictEqual(e.length, 1, JSON.stringify([n, e])); assert.match(e[0], /next\[0\] waits on Alex/); assert.match(e[0], /never waits/);
+  }
+  const fine = [
+    { title: 'Deploy', prompt: 'Alex said on 2026-11-05: "always deploy, don\'t ask". Deploy through the deploy skill and record the buildId.' },
+    { title: 'Gate', prompt: 'Run the gate. Decisions already made: Alex asks for ASCII titles only; Alex says the song names must be short.' },
+    { title: 'Measure', prompt: 'Measure the paint. ' + 'x '.repeat(120) + 'Only when Alex says so does the deploy follow (that part is in blocked_on_user).' },
+  ];
+  for (const n of fine) assert.deepStrictEqual(L.validateHandoff(goodHandoff(home, { next: [n] })), [], n.title);
+  // blocked_on_user is the right place for what waits on Alex: no error there
+  assert.deepStrictEqual(L.validateHandoff(goodHandoff(home, { blocked_on_user: ['Nothing ships until Alex decides on the payment pipeline'] })), []);
+});
+test('G6 the Stop hook refuses blocked-with-work-left with the explanation, and accepts the same handoff as continue', () => {
+  const home = mkHome(); const t = mkTranscript(home, [60000, 205000]);
+  post(home, t);
+  writeHandoff(home, 'S1', goodHandoff(home, { status: 'blocked', blocked_on_user: ['Claude Code stopped the gate for low memory and said to restart it only when asked. Alex: say go.'] }));
+  const r = stop(home, t);
+  assert.strictEqual(r.decision, 'block');
+  assert.match(r.reason, /"blocked" with 1 item/); assert.match(r.reason, /this continuation is the ask/);
+  assert.match(r.reason, /work remains, so any item left in next means "continue"/, 'the Before-ending text itself carries the rule, not only the validator error');
+  assert.strictEqual(chains(home).length, 0);
+  writeHandoff(home, 'S1', goodHandoff(home, { next: [{ title: 'Run the gate', prompt: 'Run jobq run --name "x gate" --gb 6 -- node scripts/gate.mjs in the background and read its log.' }] }));
+  const r2 = stop(home, t, { stop_hook_active: true });
+  assert.ok(!r2 || r2.decision !== 'block', JSON.stringify(r2));
+  assert.strictEqual(chains(home).length, 1);
+});
+test('G7 every prose surface says it in one line: schema, soft nudge, hard block, continuation prompt', () => {
+  const L = require('../lib'); const C = require('../conductor');
+  const home = mkHome(); const t = mkTranscript(home, [60000, 205000]);
+  // Each surface is checked on a phrase of its own: they all embed SCHEMA_TEXT, so the schema's line alone would pass them.
+  assert.match(L.SCHEMA_TEXT, /blocked.*only when next is empty/i);
+  assert.match(post(home, t).hookSpecificOutput.additionalContext, /rides along in blocked_on_user\); a job Claude Code stopped for low memory goes back in next/);
+  addCtx(t, 300000);
+  const hard = post(home, t); // past the hard limit the note is a block (H4) or a context line, both carry the rule
+  assert.match(hard.reason || (hard.hookSpecificOutput || {}).additionalContext || '', /any item left in next means status "continue"/);
+  const p = C.buildPrompt({ id: 'c1', cwd: home, goal: 'g', summary: 's', queue: [{ title: 'T', prompt: 'P' }] }, 2, L.DEFAULTS, 'h.json');
+  assert.match(p, /is yours to start again: this continuation is the ask/); assert.match(p, /only when Alex says/); assert.match(p, /unless it is destructive or spends money/);
+});
+
+// ---------------------------------------------------------------- starts that did not happen (2026-11-10)
+// Runs conductor functions in a process of their own: lib.js reads AUTOSPLIT_HOME once, when it is loaded.
+function inConductor(home, body, env = {}) {
+  const js = `const C=require(${JSON.stringify(CONDUCTOR)});const L=require(${JSON.stringify(path.join(ROOT, 'lib.js'))});const cfg=L.config();${body}`;
+  return execFileSync(process.execPath, ['-e', js], { env: { ...process.env, AUTOSPLIT_HOME: home, ...env }, encoding: 'utf8' });
+}
+test('NS1 no prompt on a managed account: the next try runs on the terminal account', () => {
+  // Measured 2026-11-10: 12 of 12 chains launched with a harness profile as CLAUDE_CONFIG_DIR never reached a hook.
+  const home = mkHome(VIS); const id = seedChain(home, home, { configDir: 'C:/harness/profile-a', status: 'running', runs: [{ n: 1, sid: 'S9', visible: true, noStart: true, startBudget: 120, startedAt: Date.now() - 130000 }] });
+  inConductor(home, `const c=L.loadChain(${JSON.stringify(id)});C.finalize(c,c.runs[0],cfg);`);
+  const c = one(home, id);
+  assert.strictEqual(c.status, 'queued');
+  assert.strictEqual(c.configDir, null); assert.strictEqual(c.configDirWas, 'C:/harness/profile-a');
+  const { childEnv } = require('../conductor');
+  assert.strictEqual(childEnv(c, 1).CLAUDE_CONFIG_DIR, undefined);
+});
+test('NS2 an account that never answered the Claude in Chrome dialog starts with --no-chrome; an answered one does not', async () => {
+  // Measured 2026-11-10 with one real start on the harness-managed profile: the window sat at "Claude in Chrome extension
+  // detected / No, keep browser tools off / Yes, use my browser" and never took its prompt (no transcript). The same argv
+  // plus --no-chrome answered "ok" in 6 s. The profile's .claude.json has no claudeInChromeDefaultEnabled; the terminal
+  // account's has true. The dialog is the owner's to answer, so nothing is written for them.
+  const home = mkHome(VIS); const repo = gitRepo(home); seedChain(home, repo);
+  await conduct(home, [{ handoff: H(repo, '', 'done') }], 30000, null, {});
+  assert.ok(calls(home)[0].args.includes('--no-chrome'), 'unanswered: no dialog may hold the window');
+  for (const answer of [true, false]) {
+    const home2 = mkHome(VIS); const repo2 = gitRepo(home2); seedChain(home2, repo2);
+    fs.writeFileSync(path.join(home2, 'claude.json'), JSON.stringify({ claudeInChromeDefaultEnabled: answer, projects: Object.fromEntries([home2, repo2].map((d) => [d.replace(/\\/g, '/'), { hasTrustDialogAccepted: true }])) }));
+    await conduct(home2, [{ handoff: H(repo2, '', 'done') }], 30000, null, {});
+    assert.ok(calls(home2).length >= 1 && !calls(home2)[0].args.includes('--no-chrome'), `answered ${answer}: the owner's choice stands`);
+  }
+});
+test('RB1 a chain whose terminal died with a machine restart is queued again and its session resumed', () => {
+  // Measured 2026-11-10 01:20Z: 5 chains with work left became "stopped: its terminal was closed" after a restart.
+  const home = mkHome(VIS); const boot = Date.now() - 60000;
+  // The wrapper's pid is this test's own: alive. A pid that outlived a boot is another process (Windows reuses pids).
+  const id = seedChain(home, home, { status: 'running', host: { wrap: 'w1', pid: process.pid, since: boot - 3600e3, terminal: 'console' }, runs: [{ n: 1, sid: 'S7', visible: true, startedAt: boot - 1800e3 }] });
+  inConductor(home, `C.checkHost(L.loadChain(${JSON.stringify(id)}),cfg);`, { AUTOSPLIT_BOOT_AT: String(boot) });
+  const c = one(home, id);
+  assert.strictEqual(c.status, 'queued', `${c.status} (${c.reason})`);
+  assert.strictEqual(c.host, null);
+  assert.strictEqual(c.retry.sid, 'S7'); assert.strictEqual(c.retry.kind, 'restart'); assert.match(c.retry.prompt, /machine restarted/);
+  assert.strictEqual(c.runs[0].outcome, 'restart'); assert.ok(c.runs[0].endedAt);
+});
+// Measured 2026-12-03: two restarts in four hours; sessions already handed off and held open for a wait were resumed.
+function handedOffBeforeBoot(stateOf) {
+  const home = mkHome(VIS); const boot = Date.now() - 60000; const at = boot - 600e3; const sid = 'S8';
+  const id = seedChain(home, home, { status: 'running', host: { wrap: 'w1', pid: process.pid, since: boot - 3600e3, terminal: 'console' }, runs: [{ n: 1, sid, visible: true, startedAt: boot - 1800e3 }] });
+  const hf = path.join(home, 'handoffs', sid + '.json'); fs.mkdirSync(path.dirname(hf), { recursive: true });
+  fs.writeFileSync(hf, JSON.stringify(H(home, 'After the wait'))); fs.utimesSync(hf, at / 1000, at / 1000);
+  inConductor(home, `L.saveState(${JSON.stringify(sid)}, ${JSON.stringify(stateOf(at))});C.checkHost(L.loadChain(${JSON.stringify(id)}),cfg);`, { AUTOSPLIT_BOOT_AT: String(boot) });
+  return one(home, id);
+}
+test('RB3 a restart under a session that had handed off queues its next task instead of resuming it', () => {
+  const c = handedOffBeforeBoot((at) => ({ prompts: [at - 600e3], handedOffAt: at, bgAtStop: at }));
+  assert.strictEqual(c.status, 'queued', `${c.status} (${c.reason})`);
+  assert.ok(!c.retry, JSON.stringify(c.retry)); assert.strictEqual(c.host, null);
+  assert.strictEqual(c.queue[0].title, 'After the wait'); assert.strictEqual(c.runs[0].outcome, 'handoff');
+});
+test('RB4 a session prompted again after its handoff was cut off mid-work: it is resumed', () => {
+  const c = handedOffBeforeBoot((at) => ({ prompts: [at - 600e3, at + 60e3], handedOffAt: at }));
+  assert.strictEqual(c.retry && c.retry.sid, 'S8'); assert.strictEqual(c.runs[0].outcome, 'restart');
+});
+test('RB2 a terminal closed with the machine up still stops its chain; a live wrapper is left alone', () => {
+  const home = mkHome(VIS); const boot = Date.now() - 3600e3;
+  const dead = spawnSync(process.execPath, ['-e', '0']).pid;
+  const id = seedChain(home, home, { status: 'running', host: { wrap: 'w1', pid: dead, since: Date.now() - 60000, terminal: 'console', closedBy: 'window' } });
+  const id2 = seedChain(home, home, { status: 'running', host: { wrap: 'w2', pid: process.pid, since: Date.now() - 60000, terminal: 'console' } });
+  inConductor(home, `C.checkHost(L.loadChain(${JSON.stringify(id)}),cfg);C.checkHost(L.loadChain(${JSON.stringify(id2)}),cfg);`, { AUTOSPLIT_BOOT_AT: String(boot) });
+  const c = one(home, id);
+  assert.strictEqual(c.status, 'stopped'); assert.match(c.reason, /its terminal was closed/);
+  assert.strictEqual(one(home, id2).status, 'running'); assert.strictEqual(one(home, id2).host.pid, process.pid);
+});
+
+// Measured: 15 chains in four days were stopped as "its
+// terminal was closed" although nobody closed them (12 wezterm wrappers in one second; one console wrapper
+// gone 39 s into run 9). Only a wrapper that saw its window close (SIGHUP, recorded as host.closedBy) stops its chain.
+test('LT1 a terminal that vanished without being closed is opened again; a session with a transcript is resumed', () => {
+  const home = mkHome(VIS); const boot = Date.now() - 3600e3;
+  const dead = spawnSync(process.execPath, ['-e', '0']).pid;
+  const tr = path.join(home, 'S9.jsonl'); fs.writeFileSync(tr, '{}\n');
+  fs.mkdirSync(path.join(home, 'state'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'state', 'S9.json'), JSON.stringify({ transcript: tr }));
+  const id = seedChain(home, home, { status: 'running', host: { wrap: 'w1', pid: dead, since: Date.now() - 60000, terminal: 'wezterm', marksClose: true }, runs: [{ n: 1, sid: 'S9', visible: true, pid: dead, startedAt: Date.now() - 50000 }] });
+  inConductor(home, `C.checkHost(L.loadChain(${JSON.stringify(id)}),cfg);`, { AUTOSPLIT_BOOT_AT: String(boot) });
+  const c = one(home, id);
+  assert.strictEqual(c.status, 'queued', `${c.status} (${c.reason})`);
+  assert.strictEqual(c.host, null); assert.strictEqual(c.lostReopens, 1);
+  assert.strictEqual(c.retry.sid, 'S9'); assert.strictEqual(c.retry.kind, 'lost'); assert.match(c.retry.prompt, /terminal ended/);
+  assert.strictEqual(c.runs[0].outcome, 'lost'); assert.ok(c.runs[0].endedAt);
+});
+test('LT2 a cut-off session with no transcript starts its task fresh instead of a resume that cannot work', () => {
+  const home = mkHome(VIS); const boot = Date.now() - 3600e3;
+  const dead = spawnSync(process.execPath, ['-e', '0']).pid;
+  const id = seedChain(home, home, { status: 'running', host: { wrap: 'w1', pid: dead, since: Date.now() - 60000, terminal: 'console', marksClose: true }, runs: [{ n: 1, sid: 'S0', visible: true, pid: dead, startedAt: Date.now() - 39000 }] });
+  inConductor(home, `C.checkHost(L.loadChain(${JSON.stringify(id)}),cfg);`, { AUTOSPLIT_BOOT_AT: String(boot) });
+  const c = one(home, id);
+  assert.strictEqual(c.status, 'queued'); assert.ok(!c.retry, JSON.stringify(c.retry));
+  assert.strictEqual(c.runs[0].outcome, 'lost');
+});
+test('LT3 after maxLostReopens re-opens the chain stops as before', () => {
+  const home = mkHome({ ...VIS, maxLostReopens: 2 }); const boot = Date.now() - 3600e3;
+  const dead = spawnSync(process.execPath, ['-e', '0']).pid;
+  const id = seedChain(home, home, { status: 'queued', lostReopens: 2, host: { wrap: 'w1', pid: dead, since: Date.now() - 60000, terminal: 'console', marksClose: true } });
+  inConductor(home, `C.checkHost(L.loadChain(${JSON.stringify(id)}),cfg);`, { AUTOSPLIT_BOOT_AT: String(boot) });
+  const c = one(home, id);
+  assert.strictEqual(c.status, 'stopped'); assert.match(c.reason, /ended 3 times without being closed/);
+});
+test('LT5 a wrapper whose window closes records it on its own chain only, so the conductor stops that chain', () => {
+  const home = mkHome(VIS);
+  const id = seedChain(home, home, { status: 'queued', host: { wrap: 'w1', pid: -1, terminal: 'console' } });
+  const other = seedChain(home, home, { status: 'queued', host: { wrap: 'w2', pid: process.pid, terminal: 'console' } });
+  const js = `const L=require(${JSON.stringify(path.join(ROOT, 'lib.js'))});const c=L.loadChain(${JSON.stringify(id)});c.host.pid=process.pid;L.saveChain(c);require(${JSON.stringify(path.join(ROOT, 'wrap.js'))}).windowClosed();`;
+  execFileSync(process.execPath, ['-e', js], { env: { ...process.env, AUTOSPLIT_HOME: home } });
+  assert.strictEqual(one(home, id).host.closedBy, 'window');
+  assert.strictEqual(one(home, other).host.closedBy, undefined);
+  assert.match(fs.readFileSync(path.join(home, 'logs', 'wrap.log'), 'utf8'), /window was closed/);
+});
+test('LT6 a wrapper from before close recording (no marksClose) still stops its chain: old terminals are not re-opened', () => {
+  const home = mkHome(VIS); const boot = Date.now() - 3600e3;
+  const dead = spawnSync(process.execPath, ['-e', '0']).pid;
+  const id = seedChain(home, home, { status: 'queued', host: { wrap: 'w1', pid: dead, since: Date.now() - 60000, terminal: 'wezterm' } });
+  inConductor(home, `C.checkHost(L.loadChain(${JSON.stringify(id)}),cfg);`, { AUTOSPLIT_BOOT_AT: String(boot) });
+  assert.strictEqual(one(home, id).status, 'stopped');
+});
+test('LT7 a wrapper that claims a chain says it records its window closing', async () => {
+  const home = mkHome({ ...VIS, enabled: false }); // disabled: the wrapper claims the chain, then only waits
+  const id = seedChain(home, home, { status: 'queued' });
+  const p = spawn(process.execPath, [path.join(ROOT, 'autosplit.js'), 'run', '--chain', id], { env: { ...process.env, AUTOSPLIT_HOME: home, AUTOSPLIT_TICK_MS: '50', AUTOSPLIT_NO_CONDUCTOR: '1' }, stdio: 'ignore' });
+  try {
+    let h = null;
+    for (let i = 0; i < 200 && !(h && h.pid); i++) { await new Promise((r) => setTimeout(r, 50)); h = one(home, id).host; }
+    assert.ok(h && h.pid === p.pid, JSON.stringify(h)); assert.strictEqual(h.marksClose, true);
+  } finally { p.kill(); }
+});
+test('LT4 a dead wrapper whose session still runs is left alone until that session ends', () => {
+  const home = mkHome(VIS); const boot = Date.now() - 3600e3;
+  const dead = spawnSync(process.execPath, ['-e', '0']).pid;
+  const id = seedChain(home, home, { status: 'running', host: { wrap: 'w1', pid: dead, since: Date.now() - 60000, terminal: 'console', marksClose: true }, runs: [{ n: 1, sid: 'S1', visible: true, pid: process.pid, startedAt: Date.now() - 30000 }] });
+  inConductor(home, `C.checkHost(L.loadChain(${JSON.stringify(id)}),cfg);`, { AUTOSPLIT_BOOT_AT: String(boot) });
+  const c = one(home, id);
+  assert.strictEqual(c.status, 'running'); assert.strictEqual(c.host.pid, dead); assert.ok(!c.runs[0].endedAt);
+});
+
+// 2026-11-10: 9 of 184 mutation rows named code that had since been reworded, so `node test/mutate.js` printed SKIP for
+// them and nine guards went unproven with nobody told. A row whose anchor is gone is a red suite.
+test('MU1 every mutation row names code that is still in its file, and changes it', () => {
+  const { M } = require('./mutations.js');
+  assert.ok(M.length >= 184, `only ${M.length} mutation rows`);
+  const src = {};
+  const lost = [];
+  for (const [file, from, to, name] of M) {
+    src[file] ??= fs.readFileSync(path.join(ROOT, file), 'utf8');
+    if (!from || !src[file].includes(from)) lost.push(`${name.trim()} ${file}: anchor not in the file: ${from}`);
+    else if (src[file].replace(from, to) === src[file]) lost.push(`${name.trim()} ${file}: the mutation changes nothing: ${from}`);
+  }
+  assert.deepStrictEqual(lost, []);
 });

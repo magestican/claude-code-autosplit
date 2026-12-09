@@ -105,6 +105,12 @@ Sessions running through the Claude app or remote control continue as another ap
 
 Each of those `create_session` calls asks for your approval, so an app chain waits until you answer. If you want it to run unattended, set `approveContinuation` to `true`. The hook then approves that one call, and only when the session, the tool and every argument match what autosplit asked for. It is off by default because it answers a permission prompt for you.
 
+A continuation in a terminal has no `archive_session` tool, so it is closed differently: once it has
+handed its work on, autosplit types `/exit` into its console (`scripts/type-exit.ps1`, Windows) and
+Claude Code's own shutdown archives the session in the app. It is killed only if it has not left
+after `exitGraceSeconds`. The last session of a chain and a session you typed into are not asked to
+leave, so they stay listed.
+
 ## Commands
 
 ```
@@ -112,9 +118,11 @@ node autosplit.js status         # chains, sessions, what needs you
 node autosplit.js run [args]     # claude here, continued here
 node autosplit.js retry <chain>  # start a blocked, stopped or failed chain again
 node autosplit.js bridged <chain> <session_id>  # app sessions: the id create_session returned
-node autosplit.js stop <chain>   # end a chain after its current session
+node autosplit.js stop <chain>   # end a chain after its current session (at once, if its app session never started)
 node autosplit.js pause          # nothing new starts (resume: back on)
-node autosplit.js disable        # kill switch (enable: back on)
+node autosplit.js disable        # kill switch: every hook becomes a no-op (enable: back on)
+node autosplit.js done           # run BY THE SESSION after its handoff: checks it; when the turn ends the
+                                 # session closes and the next starts at once (background tasks not waited for)
 ```
 
 To read any continuation, run `claude --resume <session id>`. The current state is in `~/.claude/autosplit/STATUS.md`, with logs beside it.
@@ -134,16 +142,70 @@ Settings live in `~/.claude/autosplit/config.json`, which every hook call reads.
 |---|---|---|
 | `maxSessionsPerChain` | 8 | sessions in one chain |
 | `maxSessionsPerDay` | 30 | continuations per day |
-| `maxConcurrent` | 2 | chains running at once |
+| `launchGapSeconds` | 30 | spacing between new chains starting; one chain per folder at a time |
 | `terminal` | `auto` | or `console`, `wt`, `terminal-app`, `iterm`, `tmux`, `gnome-terminal`, `konsole`, `kitty`, `wezterm`, `alacritty`, `xterm` |
 | `terminalCommand` | null | your own opener as an argv array, with `{node}`, `{launcher}`, `{spec}`, `{title}`, `{cwd}` |
 | `wrapGraceSeconds` | 8 | `run`: quiet time after a handoff before the next session |
 | `closeGraceSeconds` | 60 | new terminal: quiet time before the window closes |
+| `releaseGraceSeconds` | 2 | after the session ran `autosplit.js done`: it closes and the next starts this long after its turn ends |
+| `quietSeconds` | 30 | quiet time in the old transcript before the conductor starts the next session |
+| `strandedMinutes` | 125 | silence before a recovery chain starts, for a session past the limit that stopped on a background task and never came back |
+| `exitGraceSeconds` | 20 | terminal continuations: after `/exit` is typed, wait this long before killing; `null` = always kill |
 | `closePreviousAfterSeconds` | 60 | app sessions: wait before archiving the parent; `null` turns it off |
+| `unstartedAfterMinutes` | 30 | app sessions: report a continuation whose first prompt never arrived; `null` = off |
+| `jobCommand` | null | optional job queue for `wait_for.job`, as an argv prefix (see below) |
+| `waitPollSeconds` | 60 | how often a waiting chain's job is asked about |
+| `waitMaxHours` | 12 | a `wait_for` older than this starts the session anyway |
+| `stuckBackoffMinutes` / `stuckBackoffMaxMinutes` | 15 / 120 | a session that changed nothing and kept the same next task delays the next start: 15, 30, 60, 120 min |
+| `maxStuck` | 6 | that many such sessions in a row end the chain as `stuck` |
 | `remoteControl` | false | `true` also lists continuations in the Claude app, and needs a claude.ai login |
+| `approveContinuation` | false | `true`: the hook approves autosplit's own `create_session` call (exact arguments only); re-run `install.js` and it also adds allow rules and a PermissionRequest hook for `create_session` / `archive_session` (by tool name) |
 | `ownerName` | `the user` | how the notes refer to you |
 
 `--soft <K>` and `--hard <K>` on `install.js` change the sizes without editing the file.
+
+## Waiting chains and independent items
+
+A chain can wait with no session running. When `next[0]` can only start after a clock time or after a
+job you queued elsewhere ends, the handoff says so in that item: `"not_before": "<ISO time>"` and/or
+`"wait_for": {"job": "<exact job name>"}`. `status` prints what a chain waits for, and `retry` clears the wait.
+
+`wait_for.job` is only checked when `jobCommand` is set. It is the argv prefix of your queue's CLI, for
+example `["python", "/opt/jobq/jobq.py"]`. autosplit runs `<jobCommand> result <name>` every
+`waitPollSeconds` and reads the exit code:
+
+| exit | meaning |
+|---|---|
+| 75 | the job is still queued or running: keep waiting |
+| 76 | the job is stuck or late: start a session so it can look (at most once per 15 minutes for the same job) |
+| anything else | the job ended: start the session |
+
+If the command prints JSON with `"phase": "done"`, the job counts as ended whatever the exit code (a queue may
+exit with the job's own code, and a job can itself end with 75). A command that does not answer within 30
+seconds counts as pending.
+
+Without `jobCommand` a `wait_for` is ignored and the session starts at once (a `not_before` still waits).
+
+While `next[0]` waits, a later item marked `"independent": true` that does not wait itself starts first.
+The waiting items stay queued and are handed to that session word for word.
+
+## Good to know
+
+- **A chain continues while work remains.** A handoff with items in `next` must say `"continue"`; the hook
+  refuses `"done"` or `"blocked"` with items left, and a `next` item parked on the owner's word.
+- **`autosplit.js done`.** The session runs it after writing its handoff. It checks the handoff and reports
+  what to fix; once it passes, the session closes and the next one starts `releaseGraceSeconds` after the
+  turn ends, without waiting for the usual quiet time.
+- **One chain per folder.** Chains in the same folder take turns; a chain in another folder starts at once.
+- **Restarts.** A machine restart does not end a chain. A wrapper claimed before the last boot is treated as
+  gone, the chain is queued again and the cut-off session is resumed with a note. A terminal closed while the
+  machine is up still stops its chain.
+- **Stuck sessions.** A session that changed nothing in its folder and kept the same next task delays the
+  next start (see `stuckBackoffMinutes`); `maxStuck` such sessions in a row end the chain as `stuck`.
+- **Hard limit.** Models sometimes ignore the soft note; the hard limit enforces it. Pick `hardTokens` below
+  your compaction point.
+- **Startup size.** A fresh session starts with Claude Code's own system prompt and your CLAUDE.md files
+  (often 50-90K); `minGrowthTokens` stops a fresh session from handing over at once.
 
 ## When not to use it
 
@@ -164,8 +226,8 @@ Settings live in `~/.claude/autosplit/config.json`, which every hook call reads.
 - **Linux:** the test suite passes in containers on Node 20 and 22, with a fake `claude`. Install, re-install and uninstall also ran there as a non-root user with no git identity. No real Claude session or terminal window has run on Linux yet.
 - **macOS:** nothing has been run. The terminal openers have unit tests that only check the command each one builds. Reports and fixes are welcome.
 - **`approveContinuation`:** tests feed the hook its input and cannot see the approval dialog, so they prove the answer it gives and not that the dialog stays away.
-- **Sessions that never start** cannot close their parent, and a continuation stuck at startup has no stuck detection on the app path yet.
-- **Folder trust:** interactive Claude asks whether you trust a folder the first time it runs in a git repo. A chain in such a repo goes `blocked`. Open `claude` there once, accept, then run `retry`. autosplit will not accept that prompt for you.
+- **Closing a terminal continuation with `/exit`** is implemented for Windows only (`scripts/type-exit.ps1`); elsewhere the session is ended with SIGTERM.
+- **Folder trust:** interactive Claude asks whether you trust a folder the first time it runs in a git repo. A chain in such a repo goes `blocked`. Open `claude` there once, accept, then run `retry`. autosplit will not accept that prompt for you unless you set `autoTrustFolders` to `true` yourself.
 
 ## Tests
 
@@ -175,7 +237,26 @@ node test/mutate.js                  # breaks each guard on purpose and proves i
 sh test/e2e.sh [model]               # real sessions with tiny limits; this one spends real usage
 ```
 
+The rows live in `test/mutations.js`. Suite test MU1 fails when a row's anchor is no longer in its file, so a
+reworded line cannot leave a guard unproven (`mutate.js` would only print SKIP for it).
+
 `docs/DESIGN.md` explains the decisions behind the limits. Issues and pull requests are welcome. Please change a guard together with its test.
+
+## Files
+
+| file | what |
+|---|---|
+| hook.js | the one global hook (PreToolUse, PostToolUse, Stop, UserPromptSubmit, SessionStart); fails open |
+| conductor.js | runs chains: opens a terminal per chain, retries, caps, usage limits; exits when idle |
+| wrap.js | `autosplit run`: sessions one after another in the current terminal |
+| terminals.js | detects the terminal a session runs in and opens new windows/tabs |
+| lib.js | config, transcript reading, handoff schema, chain/state files |
+| autosplit.js | the control CLI |
+| closer.js | ends a finished plain session (ran `done`, no wrapper) once its continuation has its first prompt |
+| handshake.js | app sessions: the continuation archives the parent it replaced |
+| permission-request.js | PermissionRequest hook, wired only when `approveContinuation` is on |
+| install.js | installer / uninstaller |
+| SKILL.md | what Claude needs to know to operate it |
 
 ## Licence
 

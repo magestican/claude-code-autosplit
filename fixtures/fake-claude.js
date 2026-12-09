@@ -6,6 +6,10 @@
 // step: { handoff?: object|"invalid", exit?: number, out?: object, touch?: string, sleepMs?: number,
 //         typed?: number (visible: the owner types this many more prompts), apiError?: string (visible:
 //         the last transcript entry is this API error, and no Stop hook runs), exitAfterMs?: number,
+//         holdFile?: string (headless: the run stays busy until this file exists in the home),
+//         metaEveryMs?: number (visible: after its turns, a line with no timestamp is appended to the transcript this
+//         often for 30 s, as Remote Control and the cost meter do to an idle session),
+//         notBeforeInMs?: number (the handoff's next[0].not_before is now + this, at the moment it is written),
 //         noStart?: true (visible: stuck at a startup dialog, no hook ever runs),
 //         arm?: true (the owner's own session crossed the size limit, so its Stop hook takes the handoff) }
 'use strict';
@@ -29,7 +33,11 @@ function work(i, step) {
   if (step.touch) fs.appendFileSync(path.join(process.cwd(), step.touch), `run ${i}\n`);
   if (step.handoff) {
     fs.mkdirSync(path.join(home, 'handoffs'), { recursive: true });
-    fs.writeFileSync(path.join(home, 'handoffs', `${sid}.json`), step.handoff === 'invalid' ? '{not json' : JSON.stringify(step.handoff));
+    // notBeforeInMs: next[0].not_before is set this long after the handoff is written, so a test's wait is measured from
+    // the session's end and not from a clock started before the session, which machine load can overrun (WF2).
+    const h = step.handoff;
+    if (step.notBeforeInMs && h && h.next && h.next[0]) h.next[0].not_before = new Date(Date.now() + step.notBeforeInMs).toISOString();
+    fs.writeFileSync(path.join(home, 'handoffs', `${sid}.json`), h === 'invalid' ? '{not json' : JSON.stringify(h));
   }
 }
 
@@ -39,15 +47,18 @@ if (!visible) {
   process.stdin.on('data', (d) => { prompt += d; });
   process.stdin.on('end', () => {
     const [i, step] = nextStep(prompt);
-    setTimeout(() => {
+    const end = () => {
       work(i, step);
       process.stdout.write(JSON.stringify(step.out || { type: 'result', is_error: false, result: `fake run ${i}`, session_id: sid }));
       process.exit(step.exit || 0);
-    }, step.sleepMs || 0);
+    };
+    if (step.holdFile) { const iv = setInterval(() => { if (fs.existsSync(path.join(home, step.holdFile))) { clearInterval(iv); end(); } }, 50); return; }
+    setTimeout(end, step.sleepMs || 0);
   });
 } else {
   const prompt = args.includes('--') ? args[args.indexOf('--') + 1] : 'typed by the owner';
   const [i, step] = nextStep(prompt);
+  if (step.dieAtStart) process.exit(step.dieAtStart); // a resume claude cannot read: gone before any hook
   if (step.arm) { // the owner's own session crossed the size limit: the PostToolUse hook armed it
     fs.mkdirSync(path.join(home, 'state'), { recursive: true });
     fs.writeFileSync(path.join(home, 'state', `${sid}.json`), JSON.stringify({ armedAt: Date.now() - 1000, toolsSinceHandoff: 1 }));
@@ -55,6 +66,7 @@ if (!visible) {
   const transcript = path.join(home, 'transcripts', `${sid}.jsonl`);
   fs.mkdirSync(path.dirname(transcript), { recursive: true });
   const line = (o) => fs.appendFileSync(transcript, JSON.stringify(o) + '\n');
+  let metaN = 0; const k2 = () => ['cost-state', 'bridge-session', 'session-owner', 'mode'][metaN++ % 4];
   const hook = (ev) => {
     const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'hook.js')], { input: JSON.stringify({ session_id: sid, transcript_path: transcript, cwd: process.cwd(), permission_mode: 'auto', ...ev }), env: { ...process.env, AUTOSPLIT_NO_CONDUCTOR: '1' }, encoding: 'utf8' });
     return r.stdout ? JSON.parse(r.stdout) : null;
@@ -62,10 +74,10 @@ if (!visible) {
   // One turn: prompt -> work -> Stop; a Stop block (no handoff yet) is another try in the same turn.
   const turn = (text, doWork) => {
     hook({ hook_event_name: 'UserPromptSubmit', prompt: text });
-    line({ type: 'user', message: { role: 'user', content: text } });
+    line({ type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: text } });
     if (doWork) work(i, step);
     if (step.apiError) { line({ type: 'assistant', isApiErrorMessage: true, message: { role: 'assistant', content: [{ type: 'text', text: step.apiError }] } }); return; }
-    line({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `fake run ${i}` }] } });
+    line({ type: 'assistant', timestamp: new Date().toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: `fake run ${i}` }] } });
     for (let k = 0; k < 5; k++) {
       const r = hook({ hook_event_name: 'Stop', stop_hook_active: k > 0, background_tasks: [], session_crons: [], last_assistant_message: `fake run ${i}` });
       if (!r || r.decision !== 'block') break;
@@ -74,6 +86,7 @@ if (!visible) {
   if (!step.noStart) setTimeout(() => { // noStart: held at a startup dialog, the prompt never arrives
     turn(prompt, true);
     for (let k = 0; k < (step.typed || 0); k++) turn(`owner typed ${k}`, false);
+    if (step.metaEveryMs) { const t0 = Date.now(); const iv = setInterval(() => { if (Date.now() - t0 > 30000) return clearInterval(iv); line({ type: k2() }); }, step.metaEveryMs); }
     if (step.exitAfterMs != null) setTimeout(() => { fs.appendFileSync(path.join(home, 'fake-exits.jsonl'), JSON.stringify({ i }) + '\n'); process.exit(step.exit || 0); }, step.exitAfterMs);
   }, step.sleepMs || 0);
   setInterval(() => {}, 1000); // an interactive session stays open until closed

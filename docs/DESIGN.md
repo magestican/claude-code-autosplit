@@ -43,9 +43,28 @@ A limit in the autosplit hook only protects a session if a test notices when it 
 
 An app chain calls `create_session` to continue, and that call asks for approval even when nobody is watching. With `approveContinuation` on, the PreToolUse hook answers `allow`, but only when the session, the tool and every argument match what the chain is waiting for. A changed prompt, an added permission mode, a sub-agent or a second call all get the normal check. A blanket `permissions.allow` rule would have been simpler, and it would also have approved any other session the model chose to start. It stays off by default, because a tool you install should not answer permission prompts until you have asked it to.
 
+A permission dialog can also come from Claude Code's own `PermissionRequest` path rather than `PreToolUse`. A PreToolUse allow and `permissions.allow` rules were measured not to stop that card: 13 of 30 such calls waited up to 5.9 hours. So with `approveContinuation` on, the installer also wires a small `PermissionRequest` hook that allows `create_session` and `archive_session` (by tool name, not by arguments) and adds allow rules for those two tools. That is broader than the PreToolUse check, which is why it comes only with the switch. With it off, the installer adds neither the hook nor the rules.
+
+## A chain waits without a session
+
+A session that can only wait for a queued job or a clock time used to hand off the same task unchanged, and each such session cost a full start. Chains that did this twice ended as `stuck` although nothing was wrong. The handoff now carries the wait (`next[0].not_before`, `next[0].wait_for.job`), and the conductor waits with no session running. Checking a job goes through `jobCommand`, an argv prefix, so autosplit knows nothing about any particular queue: exit 75 means pending, 76 means look at it, anything else means ended. A checkup starts at most one session per 15 minutes for the same job, because a queue may report it for several minutes in a row.
+
+A later item marked `independent` runs while `next[0]` waits, so a wait does not block work that does not depend on it.
+
+## A session says when it is finished
+
+Waiting for a quiet transcript before starting the next session is safe but slow, since the session may still be talking. `autosplit.js done` lets the session say it is finished. It checks the handoff first and reports what is wrong, so a broken handoff is fixed while the session can still fix it. After it passes, the next session starts `releaseGraceSeconds` after the turn ends.
+
+## Sessions that stopped are made visible and recovered
+
+- A session past the limit that stopped on a background task may never be woken. After `strandedMinutes` of silence a recovery chain starts; a handoff from the session replaces it.
+- A same-task, no-change session delays the next start with a growing backoff, and only `maxStuck` in a row end the chain. A fixed cap of two with no delay ended chains that were only waiting.
+- After a machine restart a wrapper claimed before the boot is treated as gone and the chain is queued again; the cut-off session is resumed with a note.
+- One folder is taken in turns: two chains in one checkout would write over each other's work, so the chain that waited longest goes first.
+- In the app, the continuation archives its parent (`handshake.js`) so idle sessions do not hold slots; a continuation whose first prompt never arrives is reported after `unstartedAfterMinutes`.
+
 ## What is not done
 
-- App-path chains have no stuck detection, so a continuation that never starts sits there until you look.
-- Folder trust is left to you. autosplit will not accept that prompt on your behalf, so a chain in an untrusted repo goes `blocked`.
+- Folder trust is left to you unless you set `autoTrustFolders`. Without it autosplit will not accept that prompt on your behalf, so a chain in an untrusted repo goes `blocked`.
 - No study shows whether work done across a split is better or worse than work done in one long session. The simulator only prices tokens.
 - The Linux test suite runs in containers with a fake `claude`, and no real terminal window has been opened there. macOS has not been run at all.

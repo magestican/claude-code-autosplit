@@ -4,6 +4,9 @@
 //        --profile standard  limits for a 200K context window (the default on a first install)
 //        --profile large     limits for a 1M context window
 //        --owner <name>    the name the notes use for you (default "the user")
+//        --preflight-only  run step 1 and stop; nothing is wired
+//        --rule-only       run step 5 only: re-render docs/CLAUDE-RULE.md into ~/.claude/CLAUDE.md after the rule
+//                          text changed; hooks, the scheduled task and config.json are not touched
 //   node install.js --uninstall   remove the hooks, the scheduled task and the CLAUDE.md section (data kept)
 // Steps: 1 preflight  2 runtime dirs + config  3 global hooks in ~/.claude/settings.json (backup first)
 //        4 Windows: scheduled task (conductor outside any session's process tree)  5 CLAUDE.md rule
@@ -16,6 +19,8 @@ const L = require('./lib');
 
 const DIR = __dirname;
 const HOOK_CMD = `node "${DIR.replace(/\\/g, '/')}/hook.js"`;
+const PERMISSION_CMD = `node "${DIR.replace(/\\/g, '/')}/permission-request.js"`;
+const SESSION_TOOLS = ['mcp__claude-code-remote__create_session', 'mcp__claude-code-remote__archive_session'];
 const CLAUDE_DIR = path.join(os.homedir(), '.claude');
 const SETTINGS = path.join(CLAUDE_DIR, 'settings.json');
 const CLAUDE_MD = path.join(CLAUDE_DIR, 'CLAUDE.md');
@@ -47,7 +52,7 @@ function preflight() {
 // This install's own command, whatever its folder is called, or one left by a copy in another autosplit* folder.
 function isOurHook(h) {
   const c = String(h.command || '');
-  return c === HOOK_CMD || /autosplit[^"'\/\\]*[\/\\]hook\.js/.test(c);
+  return c === HOOK_CMD || c === PERMISSION_CMD || /autosplit[^"'\/\\]*[\/\\](hook|permission-request)\.js/.test(c);
 }
 
 function wireHooks() {
@@ -62,6 +67,18 @@ function wireHooks() {
   for (const ev of Object.keys(s.hooks)) {
     s.hooks[ev] = (s.hooks[ev] || []).map((g) => ({ ...g, hooks: (g.hooks || []).filter((h) => !isOurHook(h)) })).filter((g) => g.hooks.length);
     if (!s.hooks[ev].length) delete s.hooks[ev];
+  }
+  let added = [];
+  // Opt-in (config approveContinuation): the continuation of an app session is a create_session call, and closing its
+  // parent an archive_session call. Without these each split waits at an approval card. Rules that are there stay as
+  // they are; uninstall leaves them (they are the user's).
+  const approve = !uninstall && !!L.config().approveContinuation;
+  if (approve) {
+    s.permissions = s.permissions || {};
+    const allow = Array.isArray(s.permissions.allow) ? s.permissions.allow : [];
+    added = SESSION_TOOLS.filter((t) => !allow.includes(t));
+    s.permissions.allow = [...allow, ...added];
+    (s.hooks.PermissionRequest = s.hooks.PermissionRequest || []).push({ matcher: `mcp__claude-code-remote__(${SESSION_TOOLS.map((t) => t.split('__').pop()).join('|')})`, hooks: [{ type: 'command', command: PERMISSION_CMD, timeout: 10 }] });
   }
   if (!uninstall) {
     const add = (ev, matcher, timeout) => {
@@ -79,6 +96,8 @@ function wireHooks() {
   JSON.parse(txt);
   fs.writeFileSync(SETTINGS, txt);
   say(`3/5 hooks ${uninstall ? 'removed from' : 'wired into'} ${SETTINGS} (backup ${backup})`);
+  if (approve) say(`    PermissionRequest entry for create_session / archive_session wired; ${added.length ? `allow rule${added.length === 1 ? '' : 's'} added: ${added.join(', ')}` : 'both allow rules were already there'}`);
+  else if (uninstall) say(`    the allow rules ${SESSION_TOOLS.join(' and ')} are left in permissions.allow: remove them by hand if you want the approval cards back`);
 }
 
 function scheduledTask(cfg) {
@@ -95,8 +114,8 @@ function scheduledTask(cfg) {
   const user = `${process.env.USERDOMAIN}\\${process.env.USERNAME}`;
   const xml = `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>autosplit conductor: continues Claude Code work in fresh sessions . Started on demand by the autosplit hook and at logon.</Description></RegistrationInfo>
-  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>${user}</UserId><Delay>PT2M</Delay></LogonTrigger></Triggers>
+  <RegistrationInfo><Description>autosplit conductor: continues Claude Code work in fresh sessions (tools\\autosplit). Started on demand by the autosplit hook and at logon.</Description></RegistrationInfo>
+  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>${user}</UserId><Delay>PT10S</Delay></LogonTrigger></Triggers>
   <Principals><Principal id="Author"><UserId>${user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
@@ -110,7 +129,7 @@ function scheduledTask(cfg) {
     <Enabled>true</Enabled>
     <Hidden>true</Hidden>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>7</Priority>
+    <Priority>5</Priority>
   </Settings>
   <Actions Context="Author"><Exec><Command>wscript.exe</Command><Arguments>//B //Nologo "${vbs}"</Arguments><WorkingDirectory>${DIR}</WorkingDirectory></Exec></Actions>
 </Task>`;
@@ -132,13 +151,23 @@ function claudeMd(cfg) {
   const i = md.indexOf(BEGIN), j = md.indexOf(END);
   if (i >= 0 && j > i) md = md.slice(0, i).replace(/\n+$/, '\n') + md.slice(j + END.length).replace(/^\n+/, '\n');
   if (!uninstall) md = md.replace(/\n*$/, md ? '\n\n' : '') + renderRule(cfg).trim().replace(/^/, BEGIN + '\n') + '\n' + END + '\n';
+  fs.mkdirSync(path.join(CLAUDE_DIR, 'backups'), { recursive: true }); // wireHooks makes it on a full install; --rule-only skips wireHooks
   if (fs.existsSync(CLAUDE_MD)) fs.copyFileSync(CLAUDE_MD, path.join(CLAUDE_DIR, 'backups', `CLAUDE.md.before-autosplit-${Date.now()}`));
   fs.writeFileSync(CLAUDE_MD, md);
   say(`5/5 rule ${uninstall ? 'removed from' : 'written to'} ${CLAUDE_MD}`);
 }
 
 try {
+  // --rule-only: the rule text changed (a merge of docs/CLAUDE-RULE.md), nothing else. Re-running the whole install for
+  // that would rewrite settings.json and re-create the scheduled task; this path writes only the CLAUDE.md section.
+  if (argv.includes('--rule-only')) {
+    if (uninstall) throw new Error('--rule-only cannot be combined with --uninstall');
+    claudeMd(L.config());
+    say('rule re-rendered only (--rule-only): hooks, scheduled task and config untouched');
+    process.exit(0);
+  }
   if (!uninstall && !argv.includes('--skip-tests')) preflight();
+  if (argv.includes('--preflight-only')) process.exit(0);
   L.ensureDirs();
   const firstInstall = !fs.existsSync(L.P.config);
   const profile = opt('--profile') || (firstInstall && !uninstall ? 'standard' : null);

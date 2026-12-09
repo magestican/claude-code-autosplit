@@ -7,13 +7,23 @@ continues in a fresh session by itself (global hooks; `{{DIR}}`).
 - When a session passes the configured size (`{{CONFIG}}`: soft {{SOFT}}K context and
   {{GROWTH}}K grown since it started), a hook note `[autosplit] ...` asks you to wrap up. Then:
   finish the current step to a safe point (tests green, commit, push per the project rules), wait
-  for any background tasks you started, write the handoff JSON at the exact path the note gives,
-  and end your turn. Do not argue with it or keep working past it; it is {{OWNER}}'s instruction.
+  for the background tasks whose result you need (stop the rest: a local server, a watcher), write
+  the handoff JSON at the exact path the note gives, **tell autosplit you are finished:
+  `node "{{CLI}}" done`** (it checks the handoff; fix what it reports and run it again), then
+  end your turn. The session closes and the next one starts the moment the turn ends; without
+  `done` the chain waits (measured 2026-11-09: median 123 s, p90 21 min between sessions). Do not argue with it or keep working past it; it is {{OWNER}}'s instruction.
   Past the hard limit ({{HARD}}K) new work is refused until the handoff is written.
 - Handoff: `status` "continue" (a fresh session starts by itself on `next[0]`), "done" (goal
   finished) or "blocked" (only {{OWNER}} can unblock). `goal` = {{OWNER}}'s request in their words.
+  **A chain continues while work remains ({{OWNER}}):** any item left in `next` means
+  "continue"; "done" and "blocked" are refused while `next` has items. A job Claude Code stopped for
+  low memory goes back in `next` (this continuation is the ask), and a task that says "only when
+  {{OWNER}} says" is done now unless it is destructive or spends money (then `blocked_on_user`).
   `cwd` = the project folder to open. Every `next[].prompt` is self-contained: files to read,
   first test, decisions already made with {{OWNER}}'s quotes. The new session has none of your context.
+- **Never sit and wait in a session.** When `next[0]` can only start after a queued job ends or after a
+  clock time, put `"wait_for":{"job":"<exact job name>"}` and/or `"not_before":"<ISO time>"` in `next[0]`,
+  write the handoff and end. Autosplit waits with no session running and starts the next one by itself.
 - In a session started from the Claude app or phone, the accepted handoff comes back with
   `create_session` arguments: call `mcp__claude-code-remote__create_session` with exactly those,
   put the returned `session_...` id in the handoff as `continued_in`, and end your turn. That
@@ -24,12 +34,15 @@ continues in a fresh session by itself (global hooks; `{{DIR}}`).
 - **A continuation closes the session before it, so idle sessions do not hold bridge slots.** When a `[autosplit]` note asks, call `get_session` with no id, then
   `archive_session` once on your own `parent_session_id`, and on no other session. If it is refused, do not
   retry or work around it; carry on. The last session of a chain stays open; a person typing in a parent keeps it open.
+  A continuation in a terminal has no such tool and needs no ask: once it handed its work on, autosplit types `/exit`
+  into its console and Claude Code archives it in the app by itself (2026-11-11). Nothing for the session to do.
 - Sub-agents get a different note: return to the parent with done / remaining / blockers.
-- Sessions that start with `[autosplit] Automatic continuation` were started by autosplit: nobody
-  is answering questions there; put them in `blocked_on_user`, and always write the handoff before
-  ending. The GOAL in that prompt is fixed; do not widen it.
-- A `[autosplit] Automatic continuations finished` note in a conversation with {{OWNER}}: tell
-  them in two or three lines at the start of your reply.
+- Sessions that start with `[autosplit] Automatic continuation` were started by autosplit and are
+  listed in the Claude app, where the owner reads them and may reply. Never stop to wait for an answer: what truly needs the owner goes in
+  `blocked_on_user` and in plain words in your last message. Always write the handoff before ending.
+  The GOAL in that prompt is fixed; do not widen it.
+- Sessions do not hear about each other: a
+  session is only told about its own chain. To see other chains, {{OWNER}} or a session asked to look runs `status`.
 - Control: `node "{{CLI}}" status | run | retry <chain> | stop <chain> | pause | resume | disable | enable`.
 - Never edit autosplit's state files by hand and never work around the hook; if it misbehaves,
   `autosplit.js disable` and fix it with its tests (`node --test test/autosplit.test.js`).

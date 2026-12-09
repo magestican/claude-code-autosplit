@@ -7,6 +7,7 @@
 //   disable | enable  turn every autosplit hook into a no-op (kill switch) / back on
 //   conductor         run the conductor in the foreground (normally the scheduled task does it)
 //   show <chainId>    the chain file
+//   done [handoff]    a session says it is finished: checks its handoff; the next session starts as soon as its turn ends
 //   run [claude args] claude in this terminal; at the limit it continues in a fresh session HERE
 'use strict';
 const fs = require('fs');
@@ -22,19 +23,23 @@ const L = require('./lib');
 const [cmd, arg] = process.argv.slice(2);
 L.ensureDirs();
 switch (cmd) {
-  case 'run': require('./wrap').main(process.argv.slice(3)); break;
+  case 'run': require('./wrap').main(process.argv.slice(3)).catch((e) => { L.log('wrap', `died: ${e.stack || e}`); process.exit(1); }); break; // a wrapper in a closed terminal leaves no other trace
   case 'status': {
     const lock = L.readJson(L.P.lock);
     const cfg = L.config();
     console.log(`autosplit ${L.isDisabled(cfg) ? 'DISABLED' : 'enabled'}${fs.existsSync(L.P.pause) ? ', PAUSED' : ''}; conductor ${lock && L.isAlive(lock.pid) ? 'running pid ' + lock.pid : 'not running'}; soft ${cfg.softTokens / 1000}K hard ${cfg.hardTokens / 1000}K`);
     const chains = L.listChains();
     if (!chains.length) console.log('no chains yet');
-    for (const c of chains.slice(-20)) {
+    const live = (c) => c.status === 'running' || c.status === 'queued';
+    for (const c of chains.filter((c, i) => live(c) || i >= chains.length - 20)) { // a live chain is never hidden by newer ones
       const last = c.runs[c.runs.length - 1];
-      console.log(`${c.id}  ${c.status}${c.reason ? ' (' + c.reason + ')' : ''}  runs ${c.runs.length}  ${c.cwd}`);
+      const unstarted = L.unstartedMinutes(c, cfg);
+      console.log(`${c.id}  ${c.status}${unstarted == null ? '' : `, NOT STARTED for ${unstarted} min`}${c.reason ? ' (' + String(c.reason).replace(/\s*\n\s*/g, ' ') + ')' : ''}  runs ${c.runs.length}  ${c.cwd}`);
       console.log(`   goal: ${String(c.goal).slice(0, 140)}`);
       if (c.queue && c.queue[0] && !['done', 'failed', 'stuck', 'capped', 'stopped', 'blocked'].includes(c.status)) console.log(`   next: ${c.queue[0].title}`);
-      if (last) console.log(`   last session: ${last.sid} (${last.outcome || 'running'})`);
+      if (c.status === 'queued' && c.waitFor && c.waitFor.job) console.log(`   waits for the queued job "${c.waitFor.job}" to end`);
+      if (c.status === 'queued' && c.notBefore && Date.now() < c.notBefore) console.log(`   not before ${new Date(c.notBefore).toLocaleString()}${c.notBeforeWhy ? ': ' + c.notBeforeWhy : ''}`);
+      if (last) console.log(`   last session: ${last.sid || last.sessionId} (${last.outcome || 'running'})`);
       if ((c.blocked || []).length) console.log(`   needs ${L.OWNER}: ${c.blocked.join(' | ')}`);
     }
     break;
@@ -46,8 +51,37 @@ switch (cmd) {
   case 'stop': {
     const c = L.loadChain(arg);
     if (!c) { console.log('no such chain'); process.exit(1); }
-    if (c.status === 'running') { c.stopRequested = true; L.saveChain(c); console.log('will stop after the current session'); }
+    const lastRun = c.runs[c.runs.length - 1];
+    if (c.status === 'running' && L.isBridge(c) && c.host.bridge && !c.host.local) {
+      // An app continuation whose first prompt never reached the local machine: there is no session whose end to wait for
+      // (measured 2026-11-03: one sat PENDING 5.5 h, one was archived and never claimed its chain). Stopping it now is the
+      // only way out, because retry refuses a running chain. A session that starts late finds no chain to claim.
+      const sess = c.host.bridge;
+      if (lastRun && !lastRun.endedAt) { lastRun.endedAt = Date.now(); lastRun.outcome = 'unstarted'; }
+      c.status = 'stopped'; c.reason = `stopped by autosplit.js stop: app session ${sess} never started`; c.endedAt = Date.now();
+      L.saveChain(c);
+      console.log(`stopped: app session ${sess} never started here. If it still appears in the Claude app, archive it; to run the work: node "${__filename}" retry ${c.id}`);
+    }
+    else if (c.status === 'running') { c.stopRequested = true; L.saveChain(c); console.log('will stop after the current session'); }
     else { c.status = 'stopped'; c.reason = 'stopped by autosplit.js stop'; L.saveChain(c); console.log('stopped'); }
+    break;
+  }
+  case 'wait-started': {
+    // Run in the background by a phone session that handed off (hook.js pointerText): exits when a session of the chain has
+    // taken its first prompt, so the old chat wakes and archives itself. Seen in the app: the chat said "This chat closes by itself" and sat there idle; closer.js had killed its
+    // process on the PC, which the app never hears about. Only archive_session closes it in the app.
+    if (!L.loadChain(arg)) { console.log(`NOT STARTED: chain ${arg} not found`); process.exit(3); }
+    const own = process.env.CLAUDE_CODE_SESSION_ID || '';
+    const until = Date.now() + Number(process.env.AUTOSPLIT_WAIT_STARTED_MS || 110 * 60e3);
+    const ENDED = ['done', 'blocked', 'failed', 'stuck', 'capped', 'stopped'];
+    const tick = () => {
+      const c = L.loadChain(arg);
+      if (L.continuationStarted(c, own)) { console.log(`STARTED: chain ${c.id} runs "${c.queue[0] ? c.queue[0].title : 'its next task'}"`); process.exit(0); }
+      if (ENDED.includes(c.status)) { console.log(`NOT STARTED: chain ${c.id} ${c.status}${c.reason ? `: ${c.reason}` : ''}. To run it: node "${__filename}" retry ${c.id}`); process.exit(3); }
+      if (Date.now() > until) { console.log(`STILL WAITING: chain ${c.id} is ${c.status}${c.notBeforeWhy ? ` (${c.notBeforeWhy})` : ''}`); process.exit(75); }
+      setTimeout(tick, Number(process.env.AUTOSPLIT_TICK_MS || 5000));
+    };
+    tick();
     break;
   }
   case 'retry': {
@@ -56,10 +90,11 @@ switch (cmd) {
     if (!c) { console.log('no such chain'); process.exit(1); }
     if (c.status === 'running' || c.status === 'queued') { console.log(`already ${c.status}`); break; }
     if (!c.queue || !c.queue.length) { console.log('nothing left to do in this chain'); process.exit(1); }
-    Object.assign(c, { status: 'queued', reason: null, endedAt: null, noStarts: 0, stopRequested: false, errorRetries: 0, fallbacks: 0, stuck: 0, quietSince: null });
+    Object.assign(c, { status: 'queued', reason: null, endedAt: null, noStarts: 0, hostStarts: 0, loginRetries: 0, waitLogin: null, lostReopens: 0, stopRequested: false, errorRetries: 0, fallbacks: 0, stuck: 0, quietSince: null, notBefore: null, notBeforeWhy: null, waitFor: null });
     c.blocked = (c.blocked || []).filter((b) => !/^Trust /.test(b));
+    if (!Object.hasOwn(c, 'configDir')) c.configDir = L.configDirOfTranscript(c.originTranscript); // queued before chains recorded their account
     const sid = process.env.CLAUDE_CODE_SESSION_ID;
-    if (process.env.CLAUDE_CODE_ENVIRONMENT_KIND === 'bridge' && sid) {
+    if (process.env.CLAUDE_CODE_ENVIRONMENT_KIND === 'bridge' && sid && L.appContinuations(L.config())) {
       // From an app session: no window (no trust dialog); this session starts the next one itself.
       c.host = { bridge: null, n: c.runs.length + 1, from: sid, asked: Date.now() };
       L.saveChain(c);
@@ -83,6 +118,33 @@ switch (cmd) {
     if (!/^session_\w+$/.test(id)) { console.log('the id must be the session_... id create_session returned'); process.exit(1); }
     L.recordBridged(c, id);
     console.log(`${c.id} continues in app session ${id}: "${c.queue[0].title}"`);
+    break;
+  }
+  case 'done': {
+    // The session says it is finished instead of waiting for the auto splitter to notice.
+    // Checks its handoff now; at the end of this turn the Stop hook accepts it
+    // without waiting on background tasks, and the wrapper / conductor closes the session and starts the next one at once.
+    const sid = arg ? require('path').basename(arg).replace(/\.json$/i, '') : process.env.CLAUDE_CODE_SESSION_ID;
+    if (!sid) { console.log('usage: node autosplit.js done [<handoff file>] (inside a Claude Code session the session id is read from CLAUDE_CODE_SESSION_ID)'); process.exit(2); }
+    const r = L.readHandoff(sid);
+    const st = L.loadState(sid);
+    let errors = !r ? [`the handoff file ${L.handoffPath(sid)} does not exist yet`] : r.errors;
+    if (r && !errors.length && st.handedOffAt && r.mtime <= st.handedOffAt) errors = ['the handoff file is from an earlier handoff; write it again for the work since then'];
+    if (errors.length) { console.log(`[autosplit] NOT done: ${errors.join('; ')}. Fix ${L.handoffPath(sid)} and run done again.`); process.exit(1); }
+    // next[0] names a queued job that is queued or running, and declares no wait: asked once, while the session can
+    // still answer (DESIGN.md item 6). A second `done` is the answer "it can start now".
+    const job = st.waitAsked ? '' : L.proseWait((r.h.next || [])[0], L.config());
+    if (job) {
+      st.waitAsked = Date.now(); L.saveState(sid, st);
+      console.log(`[autosplit] NOT done yet, one question: next[0] names the queued job "${job}", which is queued or running now, and declares no wait. If next[0] can only start when that job has ended, add "wait_for":{"job":"${job}"} to next[0] in ${L.handoffPath(sid)}: the next session then starts by itself when the job ends, instead of a session that only waits. If it can start now, change nothing. Then run done again.`);
+      process.exit(1);
+    }
+    st.doneAt = Date.now();
+    // Only the session that runs it: closer.js may end this pid once the continuation started (never a name or filter).
+    st.claudePid = process.env.AUTOSPLIT_TEST_CLAUDE_PID ? Number(process.env.AUTOSPLIT_TEST_CLAUDE_PID) : L.claudePid();
+    L.saveState(sid, st);
+    L.log('hook', `done: ${sid} declared itself finished (handoff status ${r.h.status}, ${(r.h.next || []).length} next)`);
+    console.log(`[autosplit] Done recorded (status ${r.h.status}). Write your last message and end your turn now: this session then closes and ${r.h.status === 'continue' || (r.h.next || []).length ? `"${r.h.next[0].title}" starts in a fresh session at once` : 'the chain ends'}. Typing into this session before it closes keeps it open.`);
     break;
   }
   case 'show': console.log(JSON.stringify(L.loadChain(arg), null, 1)); break;

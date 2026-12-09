@@ -1,3 +1,8 @@
 node_modules/
 launch-conductor.vbs
 *.writer.json
+probe/sandbox/
+probe/log/
+probe/out*.json
+probe/err*.txt
+.claude/worktrees/
