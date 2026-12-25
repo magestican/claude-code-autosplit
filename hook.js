@@ -68,10 +68,11 @@ function onPostToolUse(inp, cfg, isAuto) {
   const transcript = sub ? L.subagentTranscript(inp.transcript_path, sub) : inp.transcript_path;
   const key = inp.session_id + (sub ? `__${sub}` : '');
   const st = L.loadState(key);
-  const u = L.lastUsage(transcript);
+  const u = L.lastUsage(transcript, !!sub);
   if (!u) return;
+  cfg = L.configFor(u.model || st.model, cfg); // limits of the model this session (or sub-agent) runs on
   if (st.start == null) {
-    const f = L.firstUsage(transcript);
+    const f = L.firstUsage(transcript, !!sub);
     st.start = f ? f.ctx : u.ctx;
     st.transcript = transcript;
     st.cwd = inp.cwd;
@@ -174,7 +175,7 @@ function onPreToolUse(inp, cfg, isAuto) {
   }
   if (st.level !== 'hard' || inp.permission_mode === 'plan') return;
   if (allowedWhenHard(inp, sub)) return;
-  const why = sub ? subText(st.lastCtx || 0) : hardText(st.lastCtx || 0, cfg.hardTokens, L.handoffPath(inp.session_id), true);
+  const why = sub ? subText(st.lastCtx || 0) : hardText(st.lastCtx || 0, L.configFor(st.model, cfg).hardTokens, L.handoffPath(inp.session_id), true);
   out({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: why } });
 }
 

@@ -97,6 +97,33 @@ function chainModel(c, cfg) {
 // A session on another model than config.model, while config.migrate is on, hands over at its next tool call.
 function needsMigrate(model, cfg) { return !!(cfg && cfg.migrate && cfg.model && model && !String(model).startsWith(cfg.model)); }
 
+// Limits per model. config.models: {"<model id or its beginning>": {limits}}.
+// The longest matching name wins and the general keys fill the rest. An entry whose sizes cannot work is not used at all.
+const MODEL_SIZES = ['softTokens', 'hardTokens', 'ceilingTokens', 'minGrowthTokens', 'renudgeTokens'];
+function modelEntry(name, cfg) {
+  const e = cfg.models[name];
+  if (!e || typeof e !== 'object') return { problem: 'must be an object with limits' };
+  const own = {};
+  for (const k of MODEL_SIZES) {
+    if (e[k] === undefined) continue;
+    if (!(Number.isFinite(e[k]) && e[k] > 0)) return { problem: `${k} must be a number of tokens` };
+    own[k] = e[k];
+  }
+  if (typeof e.migrate === 'boolean') own.migrate = e.migrate;
+  const c = { ...cfg, ...own };
+  if (c.hardTokens <= c.softTokens) return { problem: `the hard limit (${c.hardTokens}) must be above the soft limit (${c.softTokens})` };
+  if (c.ceilingTokens <= c.hardTokens) return { problem: `the ceiling (${c.ceilingTokens}) must be above the hard limit (${c.hardTokens})` };
+  return { cfg: c };
+}
+function configFor(model, cfg) {
+  const names = Object.keys(cfg.models || {}).filter((n) => n && String(model || '').startsWith(n));
+  if (!names.length) return cfg;
+  return modelEntry(names.sort((a, b) => b.length - a.length)[0], cfg).cfg || cfg;
+}
+function modelProblems(cfg) {
+  return Object.keys(cfg.models || {}).map((n) => [n, modelEntry(n, cfg).problem]).filter((x) => x[1]).map(([n, p]) => `${n}: not used, ${p}`);
+}
+
 // A 200K window compacts near the top: split well before it, with room for a fresh start.
 const STANDARD = { softTokens: 100000, hardTokens: 130000, ceilingTokens: 150000, minGrowthTokens: 30000, renudgeTokens: 8000 };
 const PROFILES = {
@@ -176,16 +203,17 @@ function usageCtx(u) {
   return (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
 }
 
-function parseUsageLine(line) {
+// sub: the file is a sub-agent's own transcript, where every line is marked isSidechain.
+function parseUsageLine(line, sub) {
   if (!line.includes('"usage"') || !line.includes('"assistant"')) return null;
   let j; try { j = JSON.parse(line); } catch { return null; }
-  if (j.type !== 'assistant' || j.isSidechain || !j.message || !j.message.usage) return null;
+  if (j.type !== 'assistant' || (j.isSidechain && !sub) || !j.message || !j.message.usage) return null;
   if (j.message.model === '<synthetic>') return null;
   return { ctx: usageCtx(j.message.usage), model: j.message.model || null, t: Date.parse(j.timestamp) || 0 };
 }
 
 // Newest assistant usage in the transcript; reads only the tail.
-function lastUsage(file) {
+function lastUsage(file, sub) {
   let fd;
   try {
     fd = fs.openSync(file, 'r');
@@ -197,7 +225,7 @@ function lastUsage(file) {
       const lines = buf.toString('utf8').split('\n');
       if (len < size) lines.shift(); // first line is cut
       for (let i = lines.length - 1; i >= 0; i--) {
-        const u = parseUsageLine(lines[i]);
+        const u = parseUsageLine(lines[i], sub);
         if (u) return u;
       }
       if (len === size) break;
@@ -207,7 +235,7 @@ function lastUsage(file) {
 }
 
 // Oldest assistant usage: the context the session started with.
-function firstUsage(file) {
+function firstUsage(file, sub) {
   let fd;
   try {
     fd = fs.openSync(file, 'r');
@@ -215,7 +243,7 @@ function firstUsage(file) {
     const buf = Buffer.alloc(len);
     fs.readSync(fd, buf, 0, len, 0);
     for (const line of buf.toString('utf8').split('\n')) {
-      const u = parseUsageLine(line);
+      const u = parseUsageLine(line, sub);
       if (u) return u;
     }
   } catch {} finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
@@ -631,7 +659,7 @@ function continuationStarted(c, ownSid) {
 
 module.exports = {
   continuationStarted, looksLikeHandover, isNotification, lastActivityAt, declaredDone, claudePid,
-  P, DEFAULTS, PROFILES, renderRule, isPlugin, installerHookWired, config, chainModel, needsMigrate, isDisabled, ensureDirs, writeJson, readJson, log,
+  P, DEFAULTS, PROFILES, renderRule, isPlugin, installerHookWired, config, configFor, modelProblems, chainModel, needsMigrate, isDisabled, ensureDirs, writeJson, readJson, log,
   lastUsage, firstUsage, subagentTranscript, handoffPath, jobCommandName, SCHEMA_TEXT, OWNER, blockedOf, validateHandoff, readHandoff, namedJobs, jobPending, jobState, looked, proseWait, declaredWait, readyOrder, waitsNow,
   loadState, saveState, loadChain, saveChain, saveChainPatient, listChains, newChainId, childPermissionMode, firstPrompt, appContinuations, sessionConfigDir, configDirOfTranscript, OWN_CHAIN_RULE, touchesOtherChains, ownerNamesChains, ownerAsksAboutSessions, readsChainStatusOnly, worksOnAutosplit, readsChainsOnly, isBridge, bridgeArgs, recordBridged, unstartedMinutes, isAlive, normDir,
 };

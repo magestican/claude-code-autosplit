@@ -80,7 +80,7 @@ const M = [
   ['hook.js', 'r.mtime + 2000 < since', 'false', 'H10 '],
   ['hook.js', "if (isAuto && isAuto.kind === 'conductor' && u.ctx >= cfg.ceilingTokens)", 'if (u.ctx >= cfg.ceilingTokens)', 'H16 '],
   ['lib.js', 'if (len < size) lines.shift();', 'if (len < size) lines.shift(); if (len < size) return null;', 'H20 '],
-  ['lib.js', 'j.isSidechain ||', '', 'H21 '],
+  ['lib.js', '(j.isSidechain && !sub) ||', '', 'H21 '],
   ['conductor.js', "k === 'CLAUDECODE' || ", '', 'C1 '],
   ['conductor.js', 'const hold = folderHold(c, holders, cfg);', 'const hold = null;', 'C6 '],
   ['conductor.js', 'if (sessionsUsed(chain) >= cfg.maxSessionsPerChain)', 'if (false)', 'C5 '],
@@ -358,5 +358,19 @@ const M = [
   ["install.js", "return c === HOOK_CMD || c === PERMISSION_CMD || /autosplit", "return /autosplit", "I8 "],
   ["install.js", "return c === HOOK_CMD || c === PERMISSION_CMD || /autosplit[^\"'\\/\\\\]*[\\/\\\\](hook|permission-request)\\.js/.test(c);", "return c === HOOK_CMD || c === PERMISSION_CMD;", "I8 "],
   ["install.js", "return c === HOOK_CMD || c === PERMISSION_CMD || /autosplit[^\"'\\/\\\\]*[\\/\\\\](hook|permission-request)\\.js/.test(c);", "return c.includes('autosplit/hook.js');", "I8 "],
+  // limits per model (test/model-sizes.test.js)
+  ['hook.js', 'cfg = L.configFor(u.model || st.model, cfg);', '', 'MS1 '],
+  ['hook.js', 'L.configFor(st.model, cfg).hardTokens', 'cfg.hardTokens', 'MS3 '],
+  ['hook.js', 'L.configFor(u.model || st.model, cfg)', '(sub ? cfg : L.configFor(u.model || st.model, cfg))', 'MS4 '],
+  ['hook.js', 'L.lastUsage(transcript, !!sub)', 'L.lastUsage(transcript)', 'MS4 '],
+  ['hook.js', 'L.firstUsage(transcript, !!sub)', 'L.firstUsage(transcript)', 'MS4 '],
+  ['lib.js', 'names.sort((a, b) => b.length - a.length)[0]', 'names[0]', 'MS5 '],
+  ['lib.js', 'filter((n) => n && ', 'filter((n) => ', 'MS5 '],
+  ['lib.js', 'const c = { ...cfg, ...own };', 'const c = { ...cfg, ...e };', 'MS6 '],
+  ['lib.js', 'if (c.hardTokens <= c.softTokens) return', 'if (false) return', 'MS7 '],
+  ['lib.js', 'if (c.ceilingTokens <= c.hardTokens) return', 'if (false) return', 'MS7 '],
+  ['lib.js', 'if (!(Number.isFinite(e[k]) && e[k] > 0)) return', 'if (false) return', 'MS7 '],
+  ['autosplit.js', 'for (const n of Object.keys(cfg.models || {})) {', 'for (const n of []) {', 'MS8 '],
+  ['lib.js', "if (typeof e.migrate === 'boolean') own.migrate = e.migrate;", '', 'MS9 '],
 ];
 module.exports = { M };

@@ -174,6 +174,8 @@ try {
   }
   const next = { ...current, ...(profile ? PROFILES[profile] : {}), ...sizes, ...(opt('--owner') ? { ownerName: opt('--owner') } : {}) };
   if (next.hardTokens && next.softTokens && next.hardTokens <= next.softTokens) throw new Error(`hard (${next.hardTokens}) must be above soft (${next.softTokens})`);
+  const badModels = L.modelProblems({ ...L.DEFAULTS, ...next });
+  if (!uninstall && badModels.length) throw new Error(`config.models: ${badModels.join('; ')}`);
   if (!uninstall) L.writeJson(L.P.config, next);
   say(`2/5 runtime folder ${L.P.home}; config ${L.P.config}${profile ? ` (profile ${profile})` : ''}`);
   const cfg = L.config();

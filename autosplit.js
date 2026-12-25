@@ -28,6 +28,13 @@ switch (cmd) {
     const lock = L.readJson(L.P.lock);
     const cfg = L.config();
     console.log(`autosplit ${L.isDisabled(cfg) ? 'DISABLED' : 'enabled'}${fs.existsSync(L.P.pause) ? ', PAUSED' : ''}; conductor ${lock && L.isAlive(lock.pid) ? 'running pid ' + lock.pid : 'not running'}; soft ${cfg.softTokens / 1000}K hard ${cfg.hardTokens / 1000}K`);
+    const problems = L.modelProblems(cfg);
+    for (const n of Object.keys(cfg.models || {})) {
+      if (problems.some((p) => p.startsWith(`${n}: `))) continue;
+      const c = L.configFor(n, cfg);
+      console.log(`   ${n}: soft ${c.softTokens / 1000}K hard ${c.hardTokens / 1000}K${c.migrate || !cfg.migrate ? '' : ', not moved to ' + cfg.model}`);
+    }
+    for (const p of problems) console.log(`   ${p}`);
     const chains = L.listChains();
     if (!chains.length) console.log('no chains yet');
     const live = (c) => c.status === 'running' || c.status === 'queued';

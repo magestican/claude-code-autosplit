@@ -5,7 +5,8 @@ Code compacts them and detail is lost. **autosplit** splits a session before tha
 continues in a fresh session by itself (global hooks; `{{DIR}}`).
 
 - When a session passes the configured size (`{{CONFIG}}`: soft {{SOFT}}K context and
-  {{GROWTH}}K grown since it started), a hook note `[autosplit] ...` asks you to wrap up. Then:
+  {{GROWTH}}K grown since it started; a model named under `models` in that file has its own sizes),
+  a hook note `[autosplit] ...` asks you to wrap up. Then:
   finish the current step to a safe point (tests green, commit, push per the project rules), wait
   for the background tasks whose result you need (stop the rest: a local server, a watcher), write
   the handoff JSON at the exact path the note gives, **tell autosplit you are finished:
