@@ -111,11 +111,13 @@ function renderRule(cfg) {
 }
 
 // This process is a hook that Claude Code started from the installed plugin. The variable alone is not enough: a session
-// started from another plugin's hook carries that plugin's value.
+// started from another plugin's hook carries that plugin's value. Real paths: node resolves links in __dirname, the
+// variable keeps them, and ~/.claude is a link for people who keep it in a dotfiles folder.
 const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+const realPath = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
 function isPlugin() {
   const root = process.env.CLAUDE_PLUGIN_ROOT;
-  return !!root && samePath(path.resolve(root), path.resolve(__dirname));
+  return !!root && samePath(realPath(root), realPath(__dirname));
 }
 // install.js wired its own hook in settings.json: two copies would measure, ask and count every session twice.
 function installerHookWired() {

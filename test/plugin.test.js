@@ -1,5 +1,5 @@
 'use strict';
-// PL1..PL5: the same code installed as a Claude Code plugin, where no installer has run: no hooks in settings.json, no rule in
+// PL1..PL6: the same code installed as a Claude Code plugin, where no installer has run: no hooks in settings.json, no rule in
 // CLAUDE.md and no config.json. And both ways at once: every session would be measured and asked twice.
 const test = require('node:test');
 const assert = require('node:assert');
@@ -71,4 +71,10 @@ test('PL5 settings.json is read from CLAUDE_CONFIG_DIR when that is set', () => 
   const home = mk(); const dir = path.join(home, 'elsewhere'); fs.mkdirSync(dir);
   fs.writeFileSync(path.join(dir, 'settings.json'), JSON.stringify(wired('node "/x/claude-code-autosplit/hook.js"')));
   assert.strictEqual(run(home, true, { CLAUDE_CONFIG_DIR: dir }), '');
+});
+
+test('PL6 a config folder reached through a link (dotfiles) is still the plugin', () => {
+  const home = mk(); const link = path.join(home, 'link');
+  fs.symlinkSync(ROOT, link, 'junction');
+  try { assert.match(run(home, link), /Sessions split themselves/); } finally { fs.unlinkSync(link); }
 });

@@ -315,7 +315,8 @@ const M = [
   // installed as a plugin (test/plugin.test.js)
   ['install.js', "add('Stop', null, 20)", "add('Stop', null, 25)", 'PL1 '],
   ['hook.js', 'additionalContext: rule + L.OWN_CHAIN_RULE', 'additionalContext: L.OWN_CHAIN_RULE', 'PL2 '],
-  ['lib.js', 'return !!root && samePath(path.resolve(root), path.resolve(__dirname));', 'return !!root;', 'PL2 '],
+  ['lib.js', 'return !!root && samePath(realPath(root), realPath(__dirname));', 'return !!root;', 'PL2 '],
+  ['lib.js', 'samePath(realPath(root), realPath(__dirname))', 'samePath(path.resolve(root), realPath(__dirname))', 'PL6 '],
   ['hook.js', 'if (PLUGIN && L.installerHookWired()) return;', '', 'PL3 '],
   ['hook.js', 'if (PLUGIN && L.installerHookWired()) return;', 'if (L.installerHookWired()) return;', 'PL3 '],
   ['hook.js', 'if (PLUGIN && !fs.existsSync(L.P.config))', 'if (0)', 'PL4 '],
