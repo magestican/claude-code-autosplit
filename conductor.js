@@ -63,12 +63,19 @@ function claudeCommand() {
 // from the phone were never accepted - bridge sessions skip the prompt). Accepting it is the owner's
 // decision, so the conductor only READS whether they have; if not, the chain is blocked with the
 // folder named, instead of a window hanging at the prompt.
+let asked = null; // git's answers while one start is checked (ensureTrusted); null outside it, so a folder that changes later is asked again
+function askGit(dir, args) {
+  const key = [dir, ...args].join('\n');
+  if (asked && asked.has(key)) return asked.get(key);
+  let out = null;
+  try { out = execFileSync('git', ['-C', dir, 'rev-parse', ...args], { encoding: 'utf8', timeout: 20000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch {}
+  if (asked) asked.set(key, out);
+  return out;
+}
 function trustKeys(dir) {
   const keys = new Set([path.resolve(dir)]);
-  try {
-    const top = execFileSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', timeout: 20000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-    if (top) keys.add(path.resolve(top));
-  } catch {}
+  const top = askGit(dir, ['--show-toplevel']);
+  if (top) keys.add(path.resolve(top));
   const main = mainRepo(dir);
   if (main) keys.add(main);
   return [...keys];
@@ -76,12 +83,11 @@ function trustKeys(dir) {
 // A git worktree's main repo, or null. Claude Code reads trust from the main repo for a worktree (measured 2026-11-17,
 // test TR2): the worktree's own accepted entry did not stop the dialog while the main repo held false.
 function mainRepo(dir) {
-  try {
-    const out = execFileSync('git', ['-C', dir, 'rev-parse', '--path-format=absolute', '--git-common-dir', '--git-dir'], { encoding: 'utf8', timeout: 20000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim().split(/\r?\n/);
-    const [common, own] = out.map((p) => path.resolve(p));
-    if (!common || common === own || path.basename(common) !== '.git') return null;
-    return path.dirname(common);
-  } catch { return null; }
+  const out = askGit(dir, ['--path-format=absolute', '--git-common-dir', '--git-dir']);
+  if (!out) return null;
+  const [common, own] = out.split(/\r?\n/).map((p) => path.resolve(p));
+  if (!common || common === own || path.basename(common) !== '.git') return null;
+  return path.dirname(common);
 }
 // Trust lives in the account's own .claude.json: a profile session never reads ~/.claude.json (measured 2026-11-07: one project accepted there, absent from the profile's).
 function claudeJson(configDir) { return process.env.AUTOSPLIT_CLAUDE_JSON || (configDir ? path.join(configDir, '.claude.json') : path.join(require('os').homedir(), '.claude.json')); }
@@ -363,6 +369,10 @@ function launch(chain, cfg, inline = false) {
 // True when claude can start in chain.cwd without the trust dialog; otherwise the chain is blocked with the folder named
 // and nothing starts (a window held at the dialog would only hit the start timeout).
 function ensureTrusted(chain, cfg) {
+  asked = new Map();
+  try { return trusted(chain, cfg); } finally { asked = null; }
+}
+function trusted(chain, cfg) {
   if (cfg.autoTrustFolders && !folderTrusted(chain.cwd, chain.configDir)) acceptFolder(chain.cwd, chain.configDir);
   if (!folderTrusted(chain.cwd, chain.configDir)) {
     const ask = `Trust ${chain.cwd} once: open Claude Code there once (claude) and accept "Do you trust this folder?", then: node "${path.join(__dirname, 'autosplit.js')}" retry ${chain.id}`;

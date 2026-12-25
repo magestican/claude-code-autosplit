@@ -2434,6 +2434,15 @@ test('NS2 an account that never answered the Claude in Chrome dialog starts with
     assert.ok(calls(home2).length >= 1 && !calls(home2)[0].args.includes('--no-chrome'), `answered ${answer}: the owner's choice stands`);
   }
 });
+test('NS3 one start asks git for a folder\'s top level and main repo once each', () => {
+  // It asked 6 times, 12 with autoTrustFolders. On a full machine one git start took 6 to 17 s, and the release gate stopped NS2 after 120 s in which the conductor did nothing else.
+  for (const autoTrustFolders of [false, true]) {
+    const home = mkHome({ ...VIS, autoTrustFolders }); const repo = gitRepo(home); const trace = path.join(home, 'git.trace');
+    const json = path.join(home, 'claude.json'); fs.writeFileSync(json, JSON.stringify({ projects: { [repo.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true } } }));
+    inConductor(home, `if(!C.ensureTrusted({id:'c1',cwd:${JSON.stringify(repo)},queue:[],runs:[]},cfg))throw new Error('not trusted');`, { AUTOSPLIT_CLAUDE_JSON: json, GIT_TRACE: trace.replace(/\\/g, '/') });
+    assert.strictEqual((fs.readFileSync(trace, 'utf8').match(/git rev-parse/g) || []).length, 2, `autoTrustFolders ${autoTrustFolders}`);
+  }
+});
 test('RB1 a chain whose terminal died with a machine restart is queued again and its session resumed', () => {
   // Measured 2026-11-10 01:20Z: 5 chains with work left became "stopped: its terminal was closed" after a restart.
   const home = mkHome(VIS); const boot = Date.now() - 60000;
