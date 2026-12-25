@@ -233,7 +233,7 @@ The waiting items stay queued and are handed to that session word for word.
 ## What is proven and what is not
 
 - **Used daily on Windows** with interactive, terminal and app sessions. That is where all the real mileage comes from.
-- **Linux:** the test suite passes in containers on Node 20 and 22, with a fake `claude`. Install, re-install and uninstall also ran there as a non-root user with no git identity. No real Claude session or terminal window has run on Linux yet.
+- **Linux:** the test suite passes in containers on Node 20 and 22, with a fake `claude`. Those runs were made on 1.0 and have not been repeated for 1.1. Install, re-install and uninstall also ran there as a non-root user with no git identity. No real Claude session or terminal window has run on Linux yet.
 - **macOS:** nothing has been run. The terminal openers have unit tests that only check the command each one builds. Reports and fixes are welcome.
 - **`approveContinuation`:** tests feed the hook its input and cannot see the approval dialog, so they prove the answer it gives and not that the dialog stays away.
 - **Closing a terminal continuation with `/exit`** is implemented for Windows only (`scripts/type-exit.ps1`); elsewhere the session is ended with SIGTERM.
