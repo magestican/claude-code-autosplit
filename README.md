@@ -46,6 +46,40 @@ On a 200K window the main benefit is different. The installed defaults split at 
 
 ## Install
 
+There are two ways: as a plugin, or with the installer.
+
+### As a plugin
+
+You need Node 20 or newer on your PATH, because the hooks run as `node`. On Claude Code 2.1.275 or later, one command in a session adds the marketplace and installs the plugin:
+
+```
+/plugin install autosplit --marketplace magestican/claude-code-autosplit
+```
+
+On an older version, use two:
+
+```
+/plugin marketplace add magestican/claude-code-autosplit
+/plugin install autosplit@magestican
+```
+
+Then start a new session. The plugin brings the same hooks as the installer. It does not edit `settings.json` hooks or `CLAUDE.md`: the hook sends the rule at the start of each session. The first session writes `~/.claude/autosplit/config.json` with the `standard` limits for 200K windows.
+
+`install.js` does four things that the plugin does not:
+
+- It registers the Windows scheduled task at logon. With the plugin, a chain that was waiting before a reboot continues when you next open Claude Code.
+- It runs the test suite before it installs anything.
+- It takes `--profile large` and `--owner`. With the plugin, copy the Large column under [Configure](#configure) into `config.json`, and set `ownerName` there.
+- It turns off compaction of idle sessions. With the plugin, that setting stays as you have it.
+
+The commands on this page start with `node autosplit.js`, and that file is inside the plugin's folder. Ask Claude for the autosplit status and it runs the command, because the rule names the full path.
+
+Third-party marketplaces do not update by themselves unless you turn that on in `/plugin`. To update by hand, run `claude plugin update autosplit@magestican` in your shell.
+
+To remove it, run `/plugin uninstall autosplit@magestican`. Your data stays in `~/.claude/autosplit/`. If you ran `install.js` as well, the plugin copy does nothing, so no session is measured twice.
+
+### With the installer
+
 You need Claude Code and Node 20 or newer.
 ```
 git clone https://github.com/magestican/claude-code-autosplit ~/.claude/skills/autosplit
@@ -61,7 +95,7 @@ On Linux and macOS the installer registers no background service. Your next sess
 
 ## What it changes on your machine
 
-Read this before you install, because the hooks run in every Claude Code session you start:
+Read this before you install, because the hooks run in every Claude Code session you start. This is the installer's list; a plugin install changes only the third item:
 
 - **`~/.claude/settings.json`:** adds one hook command on five events. A backup goes to `~/.claude/backups/` first.
 - **`~/.claude/CLAUDE.md`:** adds a marked rule section telling Claude how to follow the notes, also backed up. The text is in `docs/CLAUDE-RULE.md`. It tells Claude that the notes are your own rule, because models otherwise treat them as a suspicious injection.
@@ -266,6 +300,7 @@ reworded line cannot leave a guard unproven (`mutate.js` would only print SKIP f
 | handshake.js | app sessions: the continuation archives the parent it replaced |
 | permission-request.js | PermissionRequest hook, wired only when `approveContinuation` is on |
 | install.js | installer / uninstaller |
+| .claude-plugin/, hooks/ | the plugin manifest, its marketplace and its hooks |
 | SKILL.md | what Claude needs to know to operate it |
 
 ## Licence
