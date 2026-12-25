@@ -44,7 +44,7 @@ You can run the simulator on your own transcripts. It only reads `~/.claude/proj
 node research/threshold-sim.mjs 30 --endless
 ```
 
-On a 200K window that is the only reason. autosplit installs with limits of 100K to 130K, so that you leave before compaction summarises your session and detail is lost. Sizes that small can cost more than they save, so treat them as protection for your context and not as a way to spend less.
+On a 200K window, the only reason to split is to protect your context. autosplit installs with limits of 100K to 130K, so that you leave before compaction summarises your session and detail is lost. Sizes that small can cost more than they save.
 
 ## Install
 
