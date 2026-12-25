@@ -2,7 +2,14 @@
 
 autosplit ends a Claude Code session before its context gets expensive or compacts, then continues the remaining work in a fresh session. You do not paste a handover or re-explain anything. Each continuation is a normal interactive session that you can watch and type into.
 
-It is a set of Claude Code hooks written in plain Node. It has no dependencies, makes no network calls of its own and sends no telemetry. This is an independent project, not affiliated with or endorsed by Anthropic.
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/split-phone.png">
+  <img src="docs/split.png" alt="Two terminal windows. In session 1, autosplit says the context is 104K, asks for a handoff file and accepts it. Session 2 then opens by itself with the goal, what session 1 did, and its first task: show overdue tasks in red.">
+</picture>
+
+The picture shows autosplit's own output from a scripted run on a small example project. I shortened it where you see "…".
+
+autosplit is a set of Claude Code hooks written in plain Node. It has no dependencies, makes no network calls of its own and sends no telemetry. This is an independent project, not affiliated with or endorsed by Anthropic.
 
 ## How a split works
 
@@ -113,7 +120,9 @@ Read this before you install, because the hooks run in every Claude Code session
 
 To turn everything off at once, run `node autosplit.js disable`. Every hook then does nothing until you run `enable`.
 
-## Use it
+<a name="use-it"></a>
+
+## Usage
 
 Start Claude through the wrapper if you want continuations in the same terminal:
 
