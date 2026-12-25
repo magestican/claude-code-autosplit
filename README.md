@@ -14,35 +14,37 @@ It is a set of Claude Code hooks written in plain Node. It has no dependencies, 
 
 ## Why split at all
 
-Every turn re-sends the whole context. A 300K session pays to re-read 300K on each turn, even if the turn only runs `ls`. Prompt caching makes each re-read cheap, but thousands of cheap re-reads add up.
+Every turn sends the whole conversation back to the model. A 300K session pays to re-read 300K on each turn, even if the turn only runs `ls`. Prompt caching makes each read cheap, but thousands of cheap reads add up.
 
-I measured this on my own Claude Code transcripts over 30 days: 588 sessions, 105,000 turns, priced by Opus API weights. Cache reads were 72 % of the weighted cost, and the average turn carried 237K of context. The carrying cost far more than the work.
+I measured 30 days of my own Claude Code transcripts, up to late October 2026: 588 sessions and the sub-agents they started, about 105,000 turns in all. The average turn carried 237K tokens of context. At the price of Opus 5.6, where a cache read costs a twentieth of a normal input token, about 56 % of the cost was cache reads. Cache writes were about 31 % and output about 13 %. Opus 5 and older charge a tenth for a cache read, and at that price the same tokens come out at 72 % cache reads.
 
-I then replayed 663 of those sessions in a simulator and split each one at a fixed size. The two savings columns use different guesses about what a restart costs:
+Splitting has a cost too, because a fresh session has to load its instructions and find its place. The simulator in this repo cuts one long job at a fixed size, with two guesses about that restart. This table uses the 30 days to 25 December 2026, 91,513 turns I ran on Opus 5.5. Each figure is the extra cost compared with the cheapest size in its column.
 
 | Split at | Normal restart (30K reload, 8 turns) | Pessimistic restart (60K reload, 20 turns) |
 |---|---|---|
-| 120K | 6.9 % | -1166 % (handover loop) |
-| 140K | 25.3 % | -73 % |
-| 160K | 30.8 % | -4.5 % |
-| 200K | 33.3 % | 18.9 % |
-| 250K | 32.0 % | 24.4 % |
-| 300K | 29.6 % | 24.4 % |
+| 180K | 29.4 % more | no room left to work |
+| 200K | 12.6 % more | 68.3 % more |
+| 240K | 1.9 % more | 15.3 % more |
+| 280K | cheapest | 3.5 % more |
+| 350K | 3.1 % more | cheapest |
+| 400K | 7.3 % more | 1.7 % more |
+| 600K | 28.8 % more | 17.3 % more |
 
-Read that table with care:
+Claude Code already compacts a conversation near 400K by default on a 1M window. Cutting at 280K instead saves about 7 % at best, and with a slow restart it costs slightly more. So on these models, price is a weak reason to split early. The better reason is that you leave with a written handoff before compaction summarises the session for you.
 
-- It is a simulation of one heavy user on a 1M context window, not a controlled trial. Your numbers will differ.
+Read the table with care:
+
+- It is a simulation of one heavy user, not a controlled trial. My sessions on that model start at about 108K before they do any work, and a heavy start pushes the best size up.
 - It prices tokens and says nothing about whether the work got better or worse.
-- Splitting too early costs more than never splitting, because a fresh session already starts large.
+- Splitting far too early costs more than splitting late.
 
-You can run the same simulator on your own transcripts. It only reads `~/.claude/projects`:
+You can run the simulator on your own transcripts. It only reads `~/.claude/projects`, and it prints a table for each model you use a lot. With many transcripts it takes a few minutes:
 
 ```
-node research/threshold-sim.mjs 30
-RELOAD=60000 REORIENT=20 node research/threshold-sim.mjs 30
+node research/threshold-sim.mjs 30 --endless
 ```
 
-On a 200K window the main benefit is different. The installed defaults split at 100K to 130K so that you leave before compaction summarises your session and detail is lost. At those sizes the simulator shows little saving, or a loss, so treat this as protection for your context and not as a way to spend less.
+On a 200K window that is the only reason. autosplit installs with limits of 100K to 130K, so that you leave before compaction summarises your session and detail is lost. Sizes that small can cost more than they save, so treat them as protection for your context and not as a way to spend less.
 
 ## Install
 
@@ -175,6 +177,8 @@ Settings live in `~/.claude/autosplit/config.json`, which every hook call reads.
 | `hardTokens` | 130000 | 260000 | refuse new work past this; keep it below compaction |
 | `ceilingTokens` | 150000 | 360000 | continuations are stopped here |
 
+These four can also be set for one model: see [Limits per model](#limits-per-model).
+
 | Key | Default | Meaning |
 |---|---|---|
 | `maxSessionsPerChain` | 8 | sessions in one chain |
@@ -190,6 +194,7 @@ Settings live in `~/.claude/autosplit/config.json`, which every hook call reads.
 | `exitGraceSeconds` | 60 | terminal continuations: after `/exit` is typed, wait this long before killing; `null` = always kill |
 | `closeRetrySeconds` | 45 | a closed session whose process is still alive after this is checked again: taken back if it got its prompt late, ended if not |
 | `model` | null | the model every continuation starts on; `null` = the one the previous session ran |
+| `models` | none | limits for one model: see [Limits per model](#limits-per-model) |
 | `migrate` | false | `true`: a session on another model than `model` hands over at its next tool call (set by `migrate`) |
 | `closePreviousAfterSeconds` | 60 | app sessions: wait before archiving the parent; `null` turns it off |
 | `unstartedAfterMinutes` | 30 | app sessions: report a continuation whose first prompt never arrived; `null` = off |
@@ -203,6 +208,27 @@ Settings live in `~/.claude/autosplit/config.json`, which every hook call reads.
 | `ownerName` | `the user` | how the notes refer to you |
 
 `--soft <K>` and `--hard <K>` on `install.js` change the sizes without editing the file.
+
+### Limits per model
+
+Cache prices and window sizes differ between models, so a model can have its own limits. Add it under `models` in `~/.claude/autosplit/config.json`:
+
+```json
+"models": {
+  "claude-opus-5-5": {
+    "softTokens": 300000,
+    "hardTokens": 350000,
+    "ceilingTokens": 380000,
+    "minGrowthTokens": 100000
+  }
+}
+```
+
+The name is a model id or the beginning of one. When two names match, the longer one wins. An entry can set the four sizes above, `renudgeTokens` and `migrate`. Anything it leaves out comes from the general settings. The `migrate <model>` command moves all sessions to one model; set `migrate` to `false` here and sessions on this model are left where they are.
+
+The hard limit must be above the soft limit, and the ceiling above the hard limit. An entry that breaks this is not used, and `node autosplit.js status` says why. For the others, `status` prints the limits in use.
+
+I use 300K and 350K for this model on a 1M window. Keep the hard limit below the size where Claude Code compacts your sessions.
 
 ## Waiting chains and independent items
 
@@ -267,7 +293,7 @@ The waiting items stay queued and are handed to that session word for word.
 ## What is proven and what is not
 
 - **Used daily on Windows** with interactive, terminal and app sessions. That is where all the real mileage comes from.
-- **Linux:** the test suite passes in containers on Node 20 and 22, with a fake `claude`. Those runs were made on 1.0 and have not been repeated for 1.1. Install, re-install and uninstall also ran there as a non-root user with no git identity. No real Claude session or terminal window has run on Linux yet.
+- **Linux:** the test suite passes in containers on Node 20 and 22, with a fake `claude`. Those runs were made on 1.0 and have not been repeated since. Install, re-install and uninstall also ran there as a non-root user with no git identity. No real Claude session or terminal window has run on Linux yet.
 - **macOS:** nothing has been run. The terminal openers have unit tests that only check the command each one builds. Reports and fixes are welcome.
 - **`approveContinuation`:** tests feed the hook its input and cannot see the approval dialog, so they prove the answer it gives and not that the dialog stays away.
 - **Closing a terminal continuation with `/exit`** is implemented for Windows only (`scripts/type-exit.ps1`); elsewhere the session is ended with SIGTERM.

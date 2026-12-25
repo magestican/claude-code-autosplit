@@ -36,6 +36,7 @@ headless: every continuation is a normal interactive session in a terminal you c
 | `minGrowthTokens` | 30000 | ...and only once the session grew this much since it started |
 | `hardTokens` | 130000 | refuse new work past this until the handoff is written |
 | `ceilingTokens` | 150000 | continuation sessions are stopped here |
+| `models` | none | limits for one model, e.g. `{"claude-opus-5-5": {"softTokens": 300000, "hardTokens": 350000, "ceilingTokens": 380000}}`; the longest matching name wins |
 | `terminal` | `auto` | `auto`, `console`, `wt`, `terminal-app`, `iterm`, `tmux`, `gnome-terminal`, `konsole`, `kitty`, `wezterm`, `alacritty`, `xterm` |
 | `terminalCommand` | null | custom opener, e.g. `["wt","-w","0","nt","-d","{cwd}","{argv}"]` |
 | `wrapGraceSeconds` | 8 | `run`: quiet seconds after the handoff before the next session starts |

@@ -17,7 +17,19 @@ That refusal is the real guard. It reads one small state file, and the whole hoo
 
 ## Limits come from a simulation
 
-`research/threshold-sim.mjs` replays real transcripts and splits them at a chosen size. A session on a large window saved most when split near 200K to 250K. At 140K or below, a pessimistic restart made things worse, because the fresh session soon passed the limit again and handed over in a loop.
+`research/threshold-sim.mjs` replays real transcripts and splits them at a chosen size. In the first run, a session on a large window saved most when split near 200K to 250K, and the `large` profile comes from that. At 140K or below, a pessimistic restart made things worse, because the fresh session soon passed the limit again and handed over in a loop.
+
+That run priced a cache read at a tenth of an input token for every model and started a fresh session at 67K. In December 2026 a cache read costs a twentieth on Opus 5.6, Opus 5.5 and Sonnet 5.6, a fortieth on Fable 5.2, and a tenth on Haiku 5.5, which also charges five times as much for prompts over 100K. On the machine it was measured on, sessions now start near 108K. Replaying newer sessions did not help either, because autosplit had already cut them. So `--endless` builds one long job per model from the growth of that model's own turns. Extra cost against the cheapest size, normal / pessimistic restart:
+
+| Handover at | Opus 5.6 | Opus 5.5 | Fable 5.2 |
+|---|---|---|---|
+| 240K | 18.7 / 61.9 % | 1.9 / 15.3 % | 9.3 / 31.6 % |
+| 280K | 6.8 / 24.8 % | 0.0 / 3.5 % | 2.7 / 13.3 % |
+| 320K | 2.2 / 11.2 % | 1.2 / 0.3 % | 0.8 / 5.5 % |
+| 350K | 0.6 / 6.0 % | 3.1 / 0.0 % | 0.0 / 3.1 % |
+| 400K | 0.0 / 1.6 % | 7.3 / 1.7 % | 0.5 / 0.9 % |
+
+The best size differs per model, which is why `config.models` exists. The Opus 5.6 column is the weakest: it rests on 4,883 turns from 3 days. Claude Code compacts near 400K by default, so a hard limit above that is never reached.
 
 `minGrowthTokens` exists for the same reason. A fresh session can start at 67K to 90K before any work, depending on your `CLAUDE.md` files and plugins. Without a growth requirement, it would hand over at once.
 
