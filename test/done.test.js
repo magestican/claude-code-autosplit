@@ -61,6 +61,22 @@ test('D1 done refuses a missing, invalid or already-accepted handoff and records
   assert.strictEqual(r.status, 1); assert.match(r.stdout, /earlier handoff/);
 });
 
+test('D1b done says when a waiting next item starts, not "at once"', () => {
+  const home = mkHome(); const h = handoff(home);
+  h.next[0].not_before = new Date(Date.now() + 86400e3).toISOString();
+  writeHandoff(home, h);
+  let r = done(home);
+  assert.strictEqual(r.status, 0, r.stdout); assert.doesNotMatch(r.stdout, /at once/);
+  assert.ok(r.stdout.includes(`"Step 2" starts in a fresh session after ${h.next[0].not_before}`), r.stdout);
+  delete h.next[0].not_before; h.next[0].wait_for = { job: 'my job' };
+  writeHandoff(home, h);
+  r = done(home);
+  assert.strictEqual(r.status, 0, r.stdout); assert.match(r.stdout, /"Step 2" starts in a fresh session after job "my job" ends/);
+  h.next[0] = { ...h.next[0], not_before: new Date(Date.now() - 60e3).toISOString() }; delete h.next[0].wait_for;
+  writeHandoff(home, h);
+  assert.match(done(home).stdout, /at once/, 'a time already past is no wait');
+});
+
 test('D2 a session that ran done is accepted at its Stop although a background task still runs', () => {
   const home = mkHome(); const t = transcript(home);
   post(home, t);
@@ -107,9 +123,10 @@ test('D4 a task notification is not recorded as a prompt (it marked runs taken o
 });
 
 // The conductor's close decision, in a child process so lib reads this test's AUTOSPLIT_HOME.
-function watch(home, st, run) {
+// `at`: the moment it is judged. Starting a child took over 3 s on a loaded machine, so "1 s ago" was not.
+function watch(home, st, run, at) {
   setState(home, st, run.sid);
-  const code = `const C=require(${JSON.stringify(path.join(ROOT, 'conductor.js'))});const L=require(${JSON.stringify(path.join(ROOT, 'lib.js'))});` +
+  const code = (at ? `Date.now=()=>${at};` : '') + `const C=require(${JSON.stringify(path.join(ROOT, 'conductor.js'))});const L=require(${JSON.stringify(path.join(ROOT, 'lib.js'))});` +
     `const c={id:'c1',runs:[${JSON.stringify(run)}],queue:[{title:'T'}]};L.saveChain(c);C.watchVisible(c,c.runs[0],L.config());console.log(JSON.stringify(L.loadChain('c1').runs[0]));`;
   const r = spawnSync(process.execPath, ['-e', code], { env: ENV(home), encoding: 'utf8' });
   assert.strictEqual(r.status, 0, r.stderr);
@@ -144,13 +161,13 @@ test('D5b a taken-over session that only gets metadata lines after its handoff i
   const run = { n: 1, sid: 'M1', pid: victim.pid, startedAt: now - 60000, takenOver: now - 30000 };
   const base = { prompts: [now - 60000, now - 30000], handedOffAt: now - 10000 };
   // the file was written this instant (metadata), the last real line is 10 s old: past the 3 s grace
-  const idle = watch(home, { ...base, transcript: write('idle.jsonl', [...conv(now - 10000), ...meta]) }, run);
+  const idle = watch(home, { ...base, transcript: write('idle.jsonl', [...conv(now - 10000), ...meta]) }, run, now);
   assert.ok(idle.closedAt, 'only metadata since the handoff: closed after the grace');
   // an assistant line 1 s ago (a background task woke the session): inside the grace
-  const busy = watch(home, { ...base, transcript: write('busy.jsonl', [...conv(now - 10000), ...meta, ...conv(now - 1000), ...meta]) }, { ...run, sid: 'M2' });
+  const busy = watch(home, { ...base, transcript: write('busy.jsonl', [...conv(now - 10000), ...meta, ...conv(now - 1000), ...meta]) }, { ...run, sid: 'M2' }, now);
   assert.ok(!busy.closedAt, 'a real turn inside the grace: kept open');
   // no user or assistant line with a time at all: the file time decides, as before
-  const bare = watch(home, { ...base, transcript: write('bare.jsonl', meta.slice(1)) }, { ...run, sid: 'M3' });
+  const bare = watch(home, { ...base, transcript: write('bare.jsonl', meta.slice(1)) }, { ...run, sid: 'M3' }, now);
   assert.ok(!bare.closedAt, 'no timed conversation line: the fresh file time keeps it open');
   try { process.kill(victim.pid); } catch {}
 });
@@ -317,13 +334,14 @@ test('EX3 the last session of a chain stays listed: no exit command for a handof
   assert.deepStrictEqual(f.asked(), [], 'its result is what the owner reads in the app');
   assert.ok(gone(f.victim.pid), 'closed the old way');
 });
-test('EX4 a session the owner typed into stays listed, and so does one that stopped on an API error', () => {
+test('EX4 a session the owner typed into leaves by itself too (DD3); one that stopped on an API error stays listed', () => {
   const home = mkHome({}); const f = exitFixture(home, 'ok', { takeoverCloseMinutes: 0 });
   f.give(handoff(home));
   const now = Date.now();
   const r = watch(home, { ...f.st, prompts: [now - 60000, now - 30000] }, { ...f.run, takenOver: now - 30000 });
   assert.ok(r.closedAt);
-  assert.deepStrictEqual(f.asked(), []);
+  assert.deepStrictEqual(f.asked(), [String(f.victim.pid)], 'its chain moved on: killed, it stayed dead in the app');
+  assert.ok(r.exitedAt);
   const home2 = mkHome(); const g = exitFixture(home2, 'ok');
   g.give(handoff(home2));
   fs.writeFileSync(g.st.transcript, JSON.stringify({ type: 'assistant', isApiErrorMessage: true, timestamp: new Date(now - 5000).toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: 'API Error: 529 overloaded' }] } }) + '\n');

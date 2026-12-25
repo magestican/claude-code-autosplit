@@ -81,6 +81,9 @@ function wireHooks() {
     (s.hooks.PermissionRequest = s.hooks.PermissionRequest || []).push({ matcher: `mcp__claude-code-remote__(${SESSION_TOOLS.map((t) => t.split('__').pop()).join('|')})`, hooks: [{ type: 'command', command: PERMISSION_CMD, timeout: 10 }] });
   }
   if (!uninstall) {
+    // Claude Code compacts a large chat after about an hour idle: a session waiting for a job lost its context before the
+    // split could hand it over. Only when the setting is absent: a value the user chose stands.
+    if (s.idleCompaction === undefined) s.idleCompaction = false;
     const add = (ev, matcher, timeout) => {
       const g = { hooks: [{ type: 'command', command: HOOK_CMD, timeout }] };
       if (matcher) g.matcher = matcher;

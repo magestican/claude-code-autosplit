@@ -44,6 +44,15 @@ switch (cmd) {
     }
     break;
   }
+  case 'migrate': { // move every running session to one model: migrate <model id> | migrate off
+    let c = {};
+    try { c = JSON.parse(fs.readFileSync(L.P.config, 'utf8').replace(/^\uFEFF/, '')); } catch {}
+    if (!arg) { console.log('usage: migrate <model id> | migrate off'); process.exit(2); }
+    if (arg === 'off') { c.migrate = false; console.log('migrate off: sessions hand over by size only; continuations still start on ' + (c.model || 'the old session model')); }
+    else { c.model = arg; c.migrate = true; console.log('every continuation starts on ' + arg + '; every session on another model hands over at its next tool call'); }
+    fs.writeFileSync(L.P.config, JSON.stringify(c, null, 4));
+    break;
+  }
   case 'pause': fs.writeFileSync(L.P.pause, new Date().toISOString()); console.log('paused: running sessions finish, nothing new starts'); break;
   case 'resume': try { fs.unlinkSync(L.P.pause); } catch {} console.log('resumed'); break;
   case 'disable': fs.writeFileSync(L.P.disabled, new Date().toISOString()); console.log('disabled: hooks are no-ops'); break;
@@ -64,6 +73,19 @@ switch (cmd) {
     }
     else if (c.status === 'running') { c.stopRequested = true; L.saveChain(c); console.log('will stop after the current session'); }
     else { c.status = 'stopped'; c.reason = 'stopped by autosplit.js stop'; L.saveChain(c); console.log('stopped'); }
+    break;
+  }
+  case 'release': {
+    // Gives a waiting chain's terminal back without ending the chain: the wrapper sees it no longer hosts the chain and
+    // exits, so its window closes; the conductor waits with no window and opens one when the wait ends.
+    const c = L.loadChain(arg);
+    if (!c) { console.log('no such chain'); process.exit(1); }
+    if (c.status !== 'queued') { console.log(c.status === 'running' ? 'refused: a session runs in it' : `nothing to release: chain is ${c.status}`); process.exit(1); }
+    const pid = c.host && c.host.pid;
+    c.host = null; c.releasedAt = Date.now();
+    L.saveChain(c);
+    L.log('conductor', `chain ${c.id}: released from its terminal${pid ? ` (wrapper pid ${pid})` : ''}; it waits with no window`);
+    console.log(`released: chain ${c.id} stays queued${c.notBefore > Date.now() ? ` until ${new Date(c.notBefore).toLocaleString()}` : ''}; a new terminal opens when it can start`);
     break;
   }
   case 'wait-started': {
@@ -144,7 +166,11 @@ switch (cmd) {
     st.claudePid = process.env.AUTOSPLIT_TEST_CLAUDE_PID ? Number(process.env.AUTOSPLIT_TEST_CLAUDE_PID) : L.claudePid();
     L.saveState(sid, st);
     L.log('hook', `done: ${sid} declared itself finished (handoff status ${r.h.status}, ${(r.h.next || []).length} next)`);
-    console.log(`[autosplit] Done recorded (status ${r.h.status}). Write your last message and end your turn now: this session then closes and ${r.h.status === 'continue' || (r.h.next || []).length ? `"${r.h.next[0].title}" starts in a fresh session at once` : 'the chain ends'}. Typing into this session before it closes keeps it open.`);
+    const startsWhen = (n) => {
+      const waits = [n.not_before && Date.parse(n.not_before) > Date.now() ? n.not_before : '', n.wait_for ? `job "${n.wait_for.job}" ends` : ''].filter(Boolean);
+      return waits.length ? `after ${waits.join(' and ')}` : 'at once';
+    };
+    console.log(`[autosplit] Done recorded (status ${r.h.status}). Write your last message and end your turn now: this session then closes and ${r.h.status === 'continue' || (r.h.next || []).length ? `"${r.h.next[0].title}" starts in a fresh session ${startsWhen(r.h.next[0])}` : 'the chain ends'}. Typing into this session before it closes keeps it open.`);
     break;
   }
   case 'show': console.log(JSON.stringify(L.loadChain(arg), null, 1)); break;

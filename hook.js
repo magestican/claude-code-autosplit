@@ -49,6 +49,11 @@ function hardText(ctx, hard, file, now) {
     'A chain continues while work remains: any item left in next means status "continue".';
 }
 
+function migrateText(from, to) {
+  return `[autosplit] MODEL MOVE: ${O} asked for every session to move to ${to}; this session runs ${from}. ` +
+    `Hand over now at the first safe point, whatever the context size: the continuation starts on ${to}.`;
+}
+
 function subText(ctx) {
   return `[autosplit] This sub-agent's context is ${K(ctx)}. ${ORIGIN}Do not start new steps: finish the current one, then end now with your final report to the parent: ` +
     'what is done (files, commits), what remains as a short list a fresh sub-agent can take on, and what blocks you.';
@@ -75,8 +80,11 @@ function onPostToolUse(inp, cfg, isAuto) {
   st.permissionMode = inp.permission_mode;
   st.level = 'ok'; // read by onPreToolUse; set to 'hard' below when new work must be refused
   if (st.noSplit) { L.saveState(key, st); return; } // a session marked noSplit runs without split limits
-  const eligible = u.ctx >= cfg.softTokens && u.ctx - st.start >= cfg.minGrowthTokens;
-  if (!eligible) { L.saveState(key, st); return; }
+  const bySize = u.ctx >= cfg.softTokens && u.ctx - st.start >= cfg.minGrowthTokens;
+  // Model move (`autosplit.js migrate <model>`): a session on another model than config.model hands over now, however
+  // small, so its continuation starts on the pinned model. A note only, never a block.
+  const migrate = !sub && !bySize && L.needsMigrate(u.model, cfg);
+  if (!bySize && !migrate) { L.saveState(key, st); return; }
   // Just handed off: a follow-up question in the old session is not nagged again until it grows.
   if (!sub && st.handedOffAt && u.ctx - (st.handoffCtx || 0) < cfg.renudgeTokens) { L.saveState(key, st); return; }
   const file = L.handoffPath(inp.session_id);
@@ -98,6 +106,11 @@ function onPostToolUse(inp, cfg, isAuto) {
     if (isAuto && isAuto.kind === 'conductor' && u.ctx >= cfg.ceilingTokens) {
       L.log('hook', `ceiling ${inp.session_id} ctx ${u.ctx}: stopping`);
       reply = { continue: false, stopReason: `[autosplit] ceiling ${K(cfg.ceilingTokens)} reached; the conductor continues from the last message.` };
+    } else if (migrate) {
+      if (!st.migrateNudged) {
+        reply = { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: migrateText(u.model, cfg.model) + ' ' + softText(u.ctx, st.start, file, !isAuto) } };
+        st.migrateNudged = Date.now();
+      }
     } else if (u.ctx >= cfg.hardTokens) {
       reply = { decision: 'block', reason: hardText(u.ctx, cfg.hardTokens, file) };
       st.level = 'hard';
@@ -152,7 +165,9 @@ function onPreToolUse(inp, cfg, isAuto) {
     }
   }
   // Own chain only: the note says it, this refuses it.
-  if (L.touchesOtherChains(inp.tool_input) && !L.loadState(inp.session_id).ownerNamedChains) {
+  const own = L.touchesOtherChains(inp.tool_input) && L.loadState(inp.session_id);
+  if (own && !own.ownerNamedChains && !(own.ownerAskedSessions && L.readsChainStatusOnly(inp.tool_name, inp.tool_input))
+    && !(L.worksOnAutosplit(inp.cwd) && L.readsChainsOnly(inp.tool_name, inp.tool_input))) {
     return out({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: L.OWN_CHAIN_RULE } });
   }
   if (st.level !== 'hard' || inp.permission_mode === 'plan') return;
@@ -211,7 +226,7 @@ function onStop(inp, cfg, isAuto) {
     else if (isAuto && isAuto.kind === 'bridge') reply = bridgeAdvance(inp, st, r.h, cfg, isAuto);
     else if (!isAuto) {
       c = queueChain(inp, st, r.h, cfg);
-      // RD2 (2026-12-08): "will continue automatically" while another chain held the folder read as a dead chain for up to 99 min.
+      // Measured: "will continue automatically" while another chain held the folder read as a dead chain for up to 99 min.
       const held = c && !L.isBridge(c) ? folderHeld(c, cfg) : '';
       if (L.isBridge(c)) reply = { decision: 'block', reason: bridgeAsk(c, cfg, file, true) };
       else if (c && c.host) msg = `[autosplit] Handoff accepted: this session closes in ~${declared ? cfg.releaseGraceSeconds : cfg.wrapGraceSeconds} s and "${c.queue[0].title}" continues in a fresh session in this terminal (chain ${c.id}).${held} Type anything to keep talking here instead.`;
@@ -532,8 +547,15 @@ function handshakeOnPrompt(inp) {
   const c = id && L.loadChain(id);
   const h = c && c.handshake;
   if (!h || h.closedAt || h.keptAt) return;
-  if (h.local === inp.session_id) { h.keptAt = Date.now(); L.saveChain(c); return; }
-  if (process.env.AUTOSPLIT_HANDSHAKE && h.nonce === process.env.AUTOSPLIT_HANDSHAKE) require('./handshake').acceptLater(c.id, h.nonce);
+  if (h.local === inp.session_id) { // its own wait-started notification is not the owner typing
+    if (!L.isNotification(inp.prompt)) { h.keptAt = Date.now(); L.saveChain(c); }
+    return;
+  }
+  if (h.closingAt) return; // a worker already waits out the phone grace; a second prompt starts no second one
+  if (process.env.AUTOSPLIT_HANDSHAKE && h.nonce === process.env.AUTOSPLIT_HANDSHAKE) {
+    h.closingAt = Date.now(); L.saveChain(c);
+    require('./handshake').acceptLater(c.id, h.nonce);
+  }
 }
 
 function onUserPromptSubmit(inp, cfg, isAuto) {
@@ -543,6 +565,9 @@ function onUserPromptSubmit(inp, cfg, isAuto) {
   }
   if (L.ownerNamesChains(inp.prompt)) {
     const st = L.loadState(inp.session_id); st.ownerNamedChains = true; L.saveState(inp.session_id, st);
+  }
+  if (L.ownerAsksAboutSessions(inp.prompt)) { // read-only status for a short owner question about sessions
+    const st = L.loadState(inp.session_id); st.ownerAskedSessions = true; L.saveState(inp.session_id, st);
   }
   const typed = !L.isNotification(inp.prompt); // a background task's notification is not the owner typing
   if (isAuto) {
@@ -639,10 +664,23 @@ function main(raw) {
 }
 
 let raw = '';
-setTimeout(() => process.exit(0), 8000).unref(); // never hold a session up if stdin stays open
+let handled = false;
+function finish(late) {
+  if (handled) return;
+  handled = true;
+  try {
+    let whole = true;
+    if (late) { try { JSON.parse(raw); } catch { whole = false; } }
+    if (whole) main(raw);
+    else L.log('hook-errors', `no complete input after ${STDIN_MS} ms (${raw.length} chars): this hook call did nothing`);
+  } catch (e) { L.log('hook-errors', `${e.stack || e}`.slice(0, 2000)); }
+  process.exit(0);
+}
+// Never hold a session up if stdin stays open. On a loaded machine this timer can be due before the input that already
+// waits is read, so reading gets 250 ms more, and what came is acted on (tests SI1..SI3: a lost prompt left no
+// state file and no log line, and the conductor waited for that session until its start limit).
+const STDIN_MS = Number(process.env.AUTOSPLIT_HOOK_STDIN_MS) || 8000;
+setTimeout(() => setTimeout(() => finish(true), 250), STDIN_MS).unref();
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (d) => { raw += d; });
-process.stdin.on('end', () => {
-  try { main(raw); } catch (e) { L.log('hook-errors', `${e.stack || e}`.slice(0, 2000)); }
-  process.exit(0);
-});
+process.stdin.on('end', () => finish(false));

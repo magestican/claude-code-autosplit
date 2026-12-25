@@ -4,11 +4,12 @@
 // Visible (--remote-control): the prompt is the argument after "--"; it runs the real hook.js for
 // UserPromptSubmit and Stop like interactive claude does, then stays open until it is closed.
 // step: { handoff?: object|"invalid", exit?: number, out?: object, touch?: string, sleepMs?: number,
-//         typed?: number (visible: the owner types this many more prompts), apiError?: string (visible:
+//         typed?: number (visible: the owner types this many more prompts), typedDuring?: number (the same, while the first
+//         turn still works), apiError?: string (visible:
 //         the last transcript entry is this API error, and no Stop hook runs), exitAfterMs?: number,
-//         holdFile?: string (headless: the run stays busy until this file exists in the home),
+//         holdFile?: string (headless: the run stays busy until this file exists in the home; visible: after its turns it leaves then),
 //         metaEveryMs?: number (visible: after its turns, a line with no timestamp is appended to the transcript this
-//         often for 30 s, as Remote Control and the cost meter do to an idle session),
+//         often for 180 s (longer than a test may take), as Remote Control and the cost meter do to an idle session),
 //         notBeforeInMs?: number (the handoff's next[0].not_before is now + this, at the moment it is written),
 //         noStart?: true (visible: stuck at a startup dialog, no hook ever runs),
 //         arm?: true (the owner's own session crossed the size limit, so its Stop hook takes the handoff) }
@@ -69,12 +70,15 @@ if (!visible) {
   let metaN = 0; const k2 = () => ['cost-state', 'bridge-session', 'session-owner', 'mode'][metaN++ % 4];
   const hook = (ev) => {
     const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'hook.js')], { input: JSON.stringify({ session_id: sid, transcript_path: transcript, cwd: process.cwd(), permission_mode: 'auto', ...ev }), env: { ...process.env, AUTOSPLIT_NO_CONDUCTOR: '1' }, encoding: 'utf8' });
+    // A hook that could not run is written down, so a test's dump shows it.
+    if (r.error || r.status) fs.appendFileSync(path.join(home, 'fake-hook-failures.log'), `${new Date().toISOString()} ${ev.hook_event_name}: ${r.error || `exit ${r.status}`} ${String(r.stderr || '').slice(0, 500)}\n`);
     return r.stdout ? JSON.parse(r.stdout) : null;
   };
   // One turn: prompt -> work -> Stop; a Stop block (no handoff yet) is another try in the same turn.
   const turn = (text, doWork) => {
     hook({ hook_event_name: 'UserPromptSubmit', prompt: text });
     line({ type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: text } });
+    if (doWork) for (let k = 0; k < (step.typedDuring || 0); k++) hook({ hook_event_name: 'UserPromptSubmit', prompt: `owner typed ${k}` });
     if (doWork) work(i, step);
     if (step.apiError) { line({ type: 'assistant', isApiErrorMessage: true, message: { role: 'assistant', content: [{ type: 'text', text: step.apiError }] } }); return; }
     line({ type: 'assistant', timestamp: new Date().toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: `fake run ${i}` }] } });
@@ -86,8 +90,10 @@ if (!visible) {
   if (!step.noStart) setTimeout(() => { // noStart: held at a startup dialog, the prompt never arrives
     turn(prompt, true);
     for (let k = 0; k < (step.typed || 0); k++) turn(`owner typed ${k}`, false);
-    if (step.metaEveryMs) { const t0 = Date.now(); const iv = setInterval(() => { if (Date.now() - t0 > 30000) return clearInterval(iv); line({ type: k2() }); }, step.metaEveryMs); }
-    if (step.exitAfterMs != null) setTimeout(() => { fs.appendFileSync(path.join(home, 'fake-exits.jsonl'), JSON.stringify({ i }) + '\n'); process.exit(step.exit || 0); }, step.exitAfterMs);
+    if (step.metaEveryMs) { const t0 = Date.now(); const iv = setInterval(() => { if (Date.now() - t0 > 180000) return clearInterval(iv); line({ type: k2() }); }, step.metaEveryMs); }
+    const leave = () => { fs.appendFileSync(path.join(home, 'fake-exits.jsonl'), JSON.stringify({ i }) + '\n'); process.exit(step.exit || 0); };
+    if (step.exitAfterMs != null) setTimeout(leave, step.exitAfterMs);
+    if (step.holdFile) setInterval(() => { if (fs.existsSync(path.join(home, step.holdFile))) leave(); }, 50);
   }, step.sleepMs || 0);
   setInterval(() => {}, 1000); // an interactive session stays open until closed
 }

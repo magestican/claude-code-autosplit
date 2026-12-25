@@ -41,14 +41,25 @@ test('CK7a a 76 is a checkup while the job lives, and over when the job itself e
   assert.strictEqual(L.jobState('j', fake('', 3)), 'over');
 });
 
-test('CK7b a chain already woken for this checkup waits again; another job, another chain or a later checkup wakes', () => {
+test('CK7b a chain already woken for this checkup waits again; another chain or a later checkup wakes', () => {
   const cfg = CK(running, 76); const now = Date.now();
   const c = { looked: { job: 'j', at: now - 9 * 60e3 } };
   assert.strictEqual(L.jobPending('j', cfg, c), true);
-  assert.strictEqual(L.jobPending('k', cfg, c), false);
   assert.strictEqual(L.jobPending('j', cfg), false);
   assert.strictEqual(L.jobPending('j', cfg, { looked: { job: 'j', at: now - 16 * 60e3 } }), false);
   assert.strictEqual(L.jobPending('j', CK('{"phase": "done"}', 0), c), false, 'an ended job never waits');
+});
+
+// Measured: four jobs of one chain stood in the same line. Each answered "late" in turn, so four sessions started one after
+// another only to read "still queued". One look covers the chain's other jobs for 2 h.
+test('CK7e a look at one job covers the other jobs of the chain for 2 h, but not for ever and not once they ended', () => {
+  const cfg = CK(running, 76); const now = Date.now();
+  const at = (min) => ({ looked: { job: 'j', at: now - min * 60e3 } });
+  assert.strictEqual(L.jobPending('k', cfg, at(9)), true);
+  assert.strictEqual(L.jobPending('k', cfg, at(119)), true);
+  assert.strictEqual(L.jobPending('k', cfg, at(121)), false, 'a job nobody looked at for 2 h starts a look');
+  assert.strictEqual(L.jobPending('j', cfg, at(16)), false, 'a later checkup of the same job still wakes');
+  assert.strictEqual(L.jobPending('k', CK('{"phase": "done"}', 0), at(9)), false, 'an ended job never waits');
 });
 
 test('CK7c the conductor wakes once per checkup, remembers it, and independent work goes first meanwhile', () => {

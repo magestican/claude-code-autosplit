@@ -23,7 +23,9 @@ function offer(sessionId, list, from = process.ppid) {
   try {
     const p = ownClaude(list || processes(), from);
     if (!p) { L.log('handshake', `no claude process found above ${from} for ${sessionId}`); return null; }
-    return { nonce: crypto.randomBytes(16).toString('hex'), local: sessionId, pid: p.ProcessId, started: p.Started, at: Date.now() };
+    // A phone chat archives itself once its continuation started (wait-started); it gets this long before its process ends.
+    const graceMs = process.env.CLAUDE_CODE_ENVIRONMENT_KIND === 'bridge' ? L.config().phoneCloseGraceSeconds * 1000 : 0;
+    return { nonce: crypto.randomBytes(16).toString('hex'), local: sessionId, pid: p.ProcessId, started: p.Started, at: Date.now(), graceMs };
   } catch (e) { L.log('handshake', `offer failed for ${sessionId}: ${e.message}`); return null; }
 }
 
@@ -40,6 +42,7 @@ function accept(c, nonce, list, kill = defaultKill) {
     const fresh = L.loadChain(c.id) || c;
     fresh.handshake = { ...fresh.handshake, result };
     L.saveChain(fresh);
+    if (result !== 'closed') L.log('handshake', `chain ${c.id}: ${h.local} ${result}`); // 'closed' logs its pid below
   };
   try {
     const p = (list || processes()).find((x) => x.ProcessId === h.pid);
@@ -49,6 +52,33 @@ function accept(c, nonce, list, kill = defaultKill) {
     L.log('handshake', `chain ${c.id}: closed ${h.local} (pid ${h.pid})`);
     return true;
   } catch (e) { settle(`failed: ${e.message}`); return false; }
+}
+
+// Measured: the handshake killed a phone chat 7 s after its continuation's first prompt, before the chat could archive
+// itself, so the app showed "Can't reach your computer" on it (5-10 a day). Before the kill the worker now waits until the
+// process ends by itself, the owner types into it (keptAt), or the grace (offer: graceMs) from closingAt is over.
+function graceState(h, now, alive, since = now) {
+  if (!h || h.closedAt) return 'spent';
+  if (h.keptAt) return 'kept';
+  if (!alive(h.pid)) return 'gone';
+  if (now - (h.closingAt || since) < (h.graceMs || 0)) return 'wait';
+  return 'due';
+}
+
+async function acceptAfterGrace(chainId, nonce, o = {}) {
+  const alive = o.alive || L.isAlive;
+  const tick = o.tick || 2000;
+  const since = Date.now();
+  for (;;) {
+    const c = L.loadChain(chainId);
+    const h = c && c.handshake;
+    if (!h || h.nonce !== nonce) return false;
+    const s = graceState(h, Date.now(), alive, since);
+    if (s === 'wait') { await new Promise((r) => setTimeout(r, tick)); continue; }
+    if (s === 'gone') return accept(c, nonce, [], o.kill || defaultKill); // no such process: settles 'already gone'
+    if (s !== 'due') { L.log('handshake', `chain ${chainId}: ${h.local} ${s} during its grace: not closed`); return false; }
+    return accept(c, nonce, o.list, o.kill || defaultKill);
+  }
 }
 
 function defaultKill(pid) {
@@ -64,6 +94,6 @@ function acceptLater(chainId, nonce) {
   } catch (e) { L.log('handshake', `could not start the worker for ${chainId}: ${e.message}`); }
 }
 
-if (require.main === module) accept(L.loadChain(process.env.AUTOSPLIT_CHAIN), process.env.AUTOSPLIT_HANDSHAKE);
+if (require.main === module) acceptAfterGrace(process.env.AUTOSPLIT_CHAIN, process.env.AUTOSPLIT_HANDSHAKE);
 
-module.exports = { offer, accept, acceptLater, ownClaude };
+module.exports = { offer, accept, acceptLater, acceptAfterGrace, graceState, ownClaude };

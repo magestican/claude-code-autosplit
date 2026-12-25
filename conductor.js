@@ -315,7 +315,8 @@ function launch(chain, cfg, inline = false) {
   else args.unshift('-p'), args.push('--output-format', 'json', '--permission-prompts', 'none');
   if (visible && chromeUnanswered(chain.configDir)) args.push('--no-chrome'); // a one-time dialog would hold the window: no prompt, no session
   if (chain.permissionMode) args.push('--permission-mode', chain.permissionMode);
-  if (chain.model) args.push('--model', chain.model);
+  const model = L.chainModel(chain, cfg);
+  if (model) args.push('--model', model);
   if (process.env.AUTOSPLIT_EXTRA_ARGS) args.push(...JSON.parse(process.env.AUTOSPLIT_EXTRA_ARGS)); // e2e test: --settings with test hooks
   const n = chain.runs.length + 1;
   const outFile = path.join(L.P.runs, `${chain.id}-${n}.out.json`);
@@ -425,11 +426,70 @@ function launchInline(chain, cfg, o) {
 }
 
 // Ends one recorded process (and its children) - never by name or filter.
+// taskkill can fail or run into its limit on a loaded machine, and that was swallowed: two sessions lived on, worked and
+// were never closed. So the process is looked at afterwards and, still there, ended directly.
 function killRun(pid) {
   if (!pid) return;
-  if (process.platform === 'win32') { try { execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', timeout: 30000, windowsHide: true }); } catch {} return; }
+  if (process.platform === 'win32') {
+    let why = '';
+    try { execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', timeout: 30000, windowsHide: true }); } catch (e) { why = e.code || `exit ${e.status}`; }
+    if (goneWithin(pid, 2000)) return;
+    try { process.kill(pid, 'SIGKILL'); } catch (e) { why += ` ${e.code || e.message}`; }
+    const gone = goneWithin(pid, 2000);
+    L.log('conductor', `taskkill left pid ${pid} alive${why ? ` (${why.trim()})` : ''}; ended directly: ${gone ? 'gone' : 'STILL ALIVE'}`);
+    return;
+  }
   try { process.kill(pid, 'SIGTERM'); } catch {}
   setTimeout(() => { try { process.kill(pid, 'SIGKILL'); } catch {} }, 3000).unref();
+}
+
+// Is this run's session registered in the Claude app? Claude Code writes sessions/<pid>.json with a bridgeSessionId once
+// Remote Control is connected.
+function inApp(c, r) {
+  const dir = process.env.AUTOSPLIT_CLAUDE_SESSIONS || path.join(c.configDir || path.join(os.homedir(), '.claude'), 'sessions');
+  try { const s = JSON.parse(fs.readFileSync(path.join(dir, `${r.pid}.json`), 'utf8')); return s.sessionId === r.sid && !!s.bridgeSessionId; } catch { return false; }
+}
+
+function goneWithin(pid, ms) {
+  const until = Date.now() + ms;
+  while (L.isAlive(pid)) { if (Date.now() >= until) return false; sleepSync(100); }
+  return true;
+}
+
+// Is the process that carries this run's pid the run's own? Windows reuses pids, so a kill that is tried again later asks
+// when the process was born. Unknown counts as no.
+function ownProcess(r) {
+  let born = NaN;
+  try {
+    const out = process.platform === 'win32'
+      ? execFileSync('powershell', ['-NoProfile', '-Command', `([DateTimeOffset](Get-Process -Id ${Number(r.pid)}).StartTime).ToUnixTimeMilliseconds()`], { encoding: 'utf8', timeout: 30000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+      : String(Date.parse(execFileSync('ps', ['-o', 'lstart=', '-p', String(r.pid)], { encoding: 'utf8', timeout: 30000, env: { ...process.env, LC_ALL: 'C' } })));
+    born = Number(out.trim() || NaN);
+  } catch {}
+  return born >= r.startedAt - 5000 && born <= r.startedAt + 600e3; // spawned after a git snapshot, slow under load
+}
+
+// Measured: a start with no prompt was closed, the kill did not take, the session got its
+// prompt late, worked and handed off, and a closed run was never looked at again: the chain stood still for 10 h.
+// So a closed run whose process lives is looked at again. A prompt since then means it works: the close is undone, and it
+// is closed as usual after its handoff. No prompt: it is ended again, less often each time.
+function recheckClosed(c, r, cfg, wait = cfg.closeRetrySeconds * 1000) {
+  const now = Date.now();
+  const since = now - Math.max(r.closedAt || 0, r.killTriedAt || 0);
+  if (!r.closedAt || r.endedAt || since < wait || !L.isAlive(r.pid)) return false;
+  const from = r.noStart ? r.startedAt : r.closedAt;
+  if ((L.loadState(r.sid).prompts || []).some((t) => t >= from)) {
+    L.log('conductor', `run ${c.id}#${r.n}: closed ${Math.round((now - r.closedAt) / 1000)} s ago but pid ${r.pid} lives and got a prompt: it is a running session again`);
+    for (const k of ['closedAt', 'noStart', 'startBudget', 'killTriedAt', 'killTries']) delete r[k];
+    L.saveChain(c);
+    return true;
+  }
+  if (since < wait * 2 ** Math.min(r.killTries || 0, 5)) return false;
+  r.killTriedAt = now; r.killTries = (r.killTries || 0) + 1; L.saveChain(c);
+  const own = ownProcess(r);
+  L.log('conductor', `run ${c.id}#${r.n}: pid ${r.pid} still lives after its close; ${own ? 'ending it again' : "not ended: its start time is not this run's"} (try ${r.killTries})`);
+  if (own) killRun(r.pid);
+  return true;
 }
 
 // How a finished session is asked to leave by itself: an argv prefix that gets the pid appended. Claude Code archives its
@@ -553,7 +613,7 @@ function folderHold(c, chains, cfg, now = Date.now()) {
   return null;
 }
 
-// Logs a folder hold once per chain and holder, so a chain that waits for its folder is visible in conductor.log (RD2: it set
+// Logs a folder hold once per chain and holder, so a chain that waits for its folder is visible in conductor.log (it set
 // chain.reason only, and the logs showed nothing for up to 99 min).
 const holdSaid = new Map();
 function noteHold(c, hold, who = 'conductor') {
@@ -603,17 +663,27 @@ function answerPermDialog(c, r, env = process.env) {
 }
 
 function watchVisible(c, r, cfg) {
-  if (r.endedAt || r.closedAt) return;
+  if (r.endedAt) return;
+  if (r.closedAt) { recheckClosed(c, r, cfg); return; }
   const st = L.loadState(r.sid);
   const prompts = (st.prompts || []).filter((t) => t >= r.startedAt);
   const budget = startBudget(c, cfg);
   if (!prompts.length) answerPermDialog(c, r);
+  // Up and listed in the app, so past every startup dialog: only slow. Two such starts got their prompt after 202 and
+  // 233 s. Closing one leaves a dead entry in the app beside its second try, so it gets three times as long.
+  const listed = !prompts.length && Date.now() - r.startedAt >= budget * 1000 && inApp(c, r);
+  if (listed && Date.now() - r.startedAt < budget * 3000) {
+    if (!r.slowStart) { r.slowStart = Date.now(); L.saveChain(c); L.log('conductor', `run ${c.id}#${r.n}: no prompt after ${budget} s, but it is up in the app: waits until ${budget * 3} s`); }
+    return;
+  }
   if (!prompts.length && Date.now() - r.startedAt >= budget * 1000) {
     // The prompt never arrived: claude is held at a startup dialog nobody answers (folder trust,
     // login), or a loaded machine is slow. Close it; finalize re-queues it visibly after a backoff
     // with a doubled budget, up to maxNoStarts tries, then fails the chain.
     r.closedAt = Date.now(); r.noStart = true; r.startBudget = budget; L.saveChain(c);
     L.log('conductor', `run ${c.id}#${r.n}: no prompt after ${budget} s (startup dialog? load?): closing pid ${r.pid}; try ${(c.noStarts || 0) + 1} of ${cfg.maxNoStarts}, never headless`);
+    // Never "/exit" into a window that is not listed: at a startup dialog its Enter would answer the dialog.
+    if (listed && cfg.remoteControl && exitRun(r.pid, cfg)) { r.exitedAt = Date.now(); L.saveChain(c); return; }
     killRun(r.pid);
     return;
   }
@@ -634,9 +704,10 @@ function watchVisible(c, r, cfg) {
   if (!apiError && !r.takenOver && holdForWait(c, r, cfg, ended)) return;
   r.closedAt = Date.now(); L.saveChain(c);
   L.log('conductor', `run ${c.id}#${r.n} ${apiError ? 'stopped on an API error' : 'handed off'}: closing the session (pid ${r.pid})`);
-  // Listed in the app and superseded: it leaves by itself, which archives it there. Not a session the owner typed into
-  // (it stays open for them), not one an API error stopped (it is resumed), not the last of its chain.
-  if (cfg.remoteControl && !apiError && !r.takenOver && handedOn(r) && exitRun(r.pid, cfg)) {
+  // Listed in the app and superseded: it leaves by itself, which archives it there. Also one the owner typed into: it is over
+  // and closed here either way, and a kill left it dead in the app (measured: 38 of 60 kills in 36 h). Not one an
+  // API error stopped (it is resumed), not the last of its chain.
+  if (cfg.remoteControl && !apiError && handedOn(r) && exitRun(r.pid, cfg)) {
     r.exitedAt = Date.now(); L.saveChain(c);
     L.log('conductor', `run ${c.id}#${r.n} left by itself (/exit): its app session is archived by Claude Code's own shutdown`);
     return;
@@ -712,6 +783,9 @@ function finish(chain, status, reason) {
 function finalize(chain, run, cfg) {
   run.endedAt = Date.now();
   let errTail = '';
+  const r = L.readHandoff(run.sid);
+  const fresh = r && !r.errors.length && r.mtime + 2000 >= run.startedAt;
+  if (fresh) delete run.noStart; // it got its prompt late and did its work: never drop that and do the task again
   if (run.visible && run.noStart) {
     // Never a hidden fallback: one more visible try, then the chain fails and is reported to the owner.
     chain.runs = chain.runs.filter((x) => x !== run); // it never started: not a session
@@ -729,10 +803,12 @@ function finalize(chain, run, cfg) {
       chain.configDir = null;
     }
     const within = chain.noStartBudgets.length > 1 ? `${chain.noStartBudgets.slice(0, -1).join(', ')} and ${chain.noStartBudgets.slice(-1)}` : String(chain.noStartBudgets[0]);
+    const died = run.diedAtStart ? `ended with exit ${run.diedAtStart} before its prompt` : '';
+    if (chain.noStarts >= cfg.maxNoStarts && died) return finish(chain, 'failed', `claude in ${chain.cwd} ${died} (${tries} visible tries); nothing ran hidden`);
     if (chain.noStarts >= cfg.maxNoStarts) return finish(chain, 'failed', `the session window in ${chain.cwd} got no prompt within ${within} s (${tries} visible tries; a startup dialog?); nothing ran hidden`);
     // Back off before the next try: a loaded machine or a dialog being answered needs time, not a retry in the same second.
     chain.notBefore = Date.now() + cfg.noStartBackoffSeconds * 1000;
-    chain.notBeforeWhy = `the last window got no prompt within ${run.startBudget || cfg.startTimeoutSeconds} s; try ${tries + 1} of ${cfg.maxNoStarts} with ${startBudget(chain, cfg)} s`;
+    chain.notBeforeWhy = `the last window ${died || `got no prompt within ${run.startBudget || cfg.startTimeoutSeconds} s`}; try ${tries + 1} of ${cfg.maxNoStarts} with ${startBudget(chain, cfg)} s`;
     chain.status = 'queued';
     return L.saveChain(chain);
   }
@@ -752,8 +828,6 @@ function finalize(chain, run, cfg) {
     run.resultText = String(out.result || '').slice(0, 3000);
     if (out.total_cost_usd != null) run.costUsd = out.total_cost_usd;
   }
-  const r = L.readHandoff(run.sid);
-  const fresh = r && !r.errors.length && r.mtime + 2000 >= run.startedAt;
   if (chain.stopRequested) {
     run.outcome = fresh ? 'handoff' : 'stopped';
     if (fresh) applyHandoffFields(chain, r.h);
@@ -843,7 +917,10 @@ function finalize(chain, run, cfg) {
     run.outcome = 'error';
     chain.errorRetries = (chain.errorRetries || 0) + 1;
     if (chain.errorRetries > 1) return finish(chain, 'failed', `session error: ${text.trim().slice(0, 300)}`);
-    if (chain.model && /model/i.test(text) && /not.?found|invalid|unknown|not available|retired|deprecated/i.test(text)) chain.model = null; // retired model: use the default
+    if (/model/i.test(text) && /not.?found|invalid|unknown|not available|retired|deprecated/i.test(text)) { // retired or unknown model: use the default
+      if (cfg.model && L.chainModel(chain, cfg) === cfg.model) chain.modelRejected = cfg.model; // a pinned model the CLI refuses must not fail every chain
+      chain.model = null; // retired model: the default (or the pin, unless the pin itself was refused)
+    }
     chain.retry = { sid: run.sid, kind: 'error', prompt: '[autosplit] Your session stopped with an error. Continue where you stopped; the task and the handoff rule are unchanged.' };
     chain.status = 'queued';
     L.saveChain(chain);
@@ -984,7 +1061,20 @@ function checkHost(c, cfg) {
     // A wrapper claimed before the machine last booted is gone, whatever now carries its pid (Windows reuses pids).
     const claimed = h.since || c.updatedAt; // no time on file: not a reboot, the old rule applies (test W4)
     const rebooted = !!claimed && claimed < bootAt() - 5000;
-    if (!rebooted && L.isAlive(h.pid)) return;
+    if (!rebooted && L.isAlive(h.pid)) {
+      // Its wrapper's business, but a wrapper can run older code for days. It reads the chain every tick, so what is
+      // corrected here it then closes as usual. Later than the wrapper itself looks, and on a fresh copy of the chain.
+      const last = c.runs[c.runs.length - 1];
+      if (c.status !== 'running' || !last || !last.closedAt || last.endedAt) return;
+      const now = L.loadChain(c.id);
+      const run = now && now.status === 'running' && now.host && now.host.pid === h.pid && now.runs[now.runs.length - 1];
+      if (run) recheckClosed(now, run, cfg, cfg.closeRetrySeconds * 3000);
+      return;
+    }
+    // The wrapper wrote "done" and exited after this tick read the chain; acting on that stale
+    // copy reopened a finished chain as "lost". A chain the disk says has ended is left as it is.
+    const disk = L.loadChain(c.id);
+    if (disk && !['queued', 'running'].includes(disk.status)) { if (disk.host) { disk.host = null; L.saveChain(disk); } return; }
     const open = ['queued', 'running'].includes(c.status);
     // A close counts as the owner's when the wrapper recorded it, or when the wrapper predates recording (marksClose).
     const ownerClosed = h.closedBy === 'window' || !h.marksClose;
@@ -1099,4 +1189,4 @@ if (require.main === module) {
   setInterval(safeTick, TICK);
 }
 
-module.exports = { noteHold, turnAt, transcriptLost, startFresh, launchInline, answerPermDialog, mcpUnanswered, approveMcp, waitHold, holdForWait, checkHost, bootAt, quiet, buildPrompt, limitResetAt, finalize, readOut, childEnv, stripSessionEnv, folderTrusted, ensureTrusted, folderHold, silentSince, sessionName, launch, watchVisible, finish, killRun, exitCommand, exitRun, claudeCommand };
+module.exports = { noteHold, turnAt, transcriptLost, startFresh, launchInline, answerPermDialog, mcpUnanswered, approveMcp, waitHold, holdForWait, checkHost, bootAt, quiet, buildPrompt, limitResetAt, finalize, readOut, childEnv, stripSessionEnv, folderTrusted, ensureTrusted, folderHold, silentSince, sessionName, launch, watchVisible, finish, killRun, recheckClosed, exitCommand, exitRun, claudeCommand };

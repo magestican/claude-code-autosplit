@@ -119,6 +119,9 @@ node autosplit.js run [args]     # claude here, continued here
 node autosplit.js retry <chain>  # start a blocked, stopped or failed chain again
 node autosplit.js bridged <chain> <session_id>  # app sessions: the id create_session returned
 node autosplit.js stop <chain>   # end a chain after its current session (at once, if its app session never started)
+node autosplit.js release <chain>  # give a waiting chain's terminal back; it stays queued and opens a new one
+node autosplit.js migrate <model>  # continuations start on this model, and sessions on another one hand over
+                                 # at their next tool call (migrate off: by size only again)
 node autosplit.js pause          # nothing new starts (resume: back on)
 node autosplit.js disable        # kill switch: every hook becomes a no-op (enable: back on)
 node autosplit.js done           # run BY THE SESSION after its handoff: checks it; when the turn ends the
@@ -150,7 +153,10 @@ Settings live in `~/.claude/autosplit/config.json`, which every hook call reads.
 | `releaseGraceSeconds` | 2 | after the session ran `autosplit.js done`: it closes and the next starts this long after its turn ends |
 | `quietSeconds` | 30 | quiet time in the old transcript before the conductor starts the next session |
 | `strandedMinutes` | 125 | silence before a recovery chain starts, for a session past the limit that stopped on a background task and never came back |
-| `exitGraceSeconds` | 20 | terminal continuations: after `/exit` is typed, wait this long before killing; `null` = always kill |
+| `exitGraceSeconds` | 60 | terminal continuations: after `/exit` is typed, wait this long before killing; `null` = always kill |
+| `closeRetrySeconds` | 45 | a closed session whose process is still alive after this is checked again: taken back if it got its prompt late, ended if not |
+| `model` | null | the model every continuation starts on; `null` = the one the previous session ran |
+| `migrate` | false | `true`: a session on another model than `model` hands over at its next tool call (set by `migrate`) |
 | `closePreviousAfterSeconds` | 60 | app sessions: wait before archiving the parent; `null` turns it off |
 | `unstartedAfterMinutes` | 30 | app sessions: report a continuation whose first prompt never arrived; `null` = off |
 | `jobCommand` | null | optional job queue for `wait_for.job`, as an argv prefix (see below) |
@@ -177,7 +183,7 @@ example `["python", "/opt/jobq/jobq.py"]`. autosplit runs `<jobCommand> result <
 | exit | meaning |
 |---|---|
 | 75 | the job is still queued or running: keep waiting |
-| 76 | the job is stuck or late: start a session so it can look (at most once per 15 minutes for the same job) |
+| 76 | the job is stuck or late: start a session so it can look (at most once per 15 minutes for the same job, and once per 2 hours for the chain's other jobs) |
 | anything else | the job ended: start the session |
 
 If the command prints JSON with `"phase": "done"`, the job counts as ended whatever the exit code (a queue may
@@ -204,6 +210,10 @@ The waiting items stay queued and are handed to that session word for word.
   next start (see `stuckBackoffMinutes`); `maxStuck` such sessions in a row end the chain as `stuck`.
 - **Hard limit.** Models sometimes ignore the soft note; the hard limit enforces it. Pick `hardTokens` below
   your compaction point.
+- **Idle compaction.** Claude Code also compacts a large chat that sits idle for about an hour, which can happen
+  while a session waits for a job. The installer sets `"idleCompaction": false` in `~/.claude/settings.json`. A value
+  you set yourself is kept, and uninstall leaves the setting as it is.
+- **Updates.** A `run` wrapper that finds newer code on disk hands its chain to a fresh wrapper between two sessions.
 - **Startup size.** A fresh session starts with Claude Code's own system prompt and your CLAUDE.md files
   (often 50-90K); `minGrowthTokens` stops a fresh session from handing over at once.
 
@@ -232,7 +242,7 @@ The waiting items stay queued and are handed to that session word for word.
 ## Tests
 
 ```
-node --test test/autosplit.test.js   # hook, conductor, wrapper and terminals, with a fake claude
+node scripts/gate.js                 # every test, five parts at once, with a fake claude
 node test/mutate.js                  # breaks each guard on purpose and proves its test then fails
 sh test/e2e.sh [model]               # real sessions with tiny limits; this one spends real usage
 ```

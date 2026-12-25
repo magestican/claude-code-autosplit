@@ -42,6 +42,7 @@ const DEFAULTS = {
   launchMode: 'visible', // 'visible': own console window + Remote Control (app/phone); 'headless' (claude -p) only in tests (AUTOSPLIT_ALLOW_HEADLESS)
   closeGraceSeconds: 60, // visible: window closes this long after the handoff, if nothing happens
   startTimeoutSeconds: 120, // visible: no prompt by then (a startup dialog) -> closed, tried again visibly with the budget doubled (120, 240, 480), then the chain fails
+  closeRetrySeconds: 45, // a closed session whose process still lives after this is looked at again: reopened if it got its prompt after all, else ended again
   maxLostReopens: 3, // a chain's terminal that vanished without being closed (crash, killed) is re-opened this many times, then stopped (2026-11-24: 15 chains stopped that way since 11-20)
   maxNoStarts: 3, // visible tries that got no prompt before the chain fails (measured 2026-11-05: 6 chains failed after two tries in an untrusted or loaded folder)
   unstartedAfterMinutes: 30, // app sessions: report a continuation whose first prompt has not reached the local machine after this long; null = off
@@ -82,10 +83,19 @@ const DEFAULTS = {
   // console, so Claude Code's own shutdown archives its Remote Control session, and killed only if it has not left after
   // this long. null = always kill (the session then stays in the app list). exitCommand: argv prefix that gets the pid
   // appended; null = the default (Windows: scripts/type-exit.ps1; elsewhere none, SIGTERM is already a clean shutdown).
-  exitGraceSeconds: 20,
+  // 60: measured over 36 h, sessions that left took p50 6 s, p90 15 s, max 40 s; 20 s killed sessions that were still leaving.
+  exitGraceSeconds: 60,
   exitCommand: null,
   closePreviousAfterSeconds: 60, // app sessions: the continuation archives its finished parent this long after the parent's Stop (time to type into it instead); null = off
 };
+
+// config.model pins every continuation's model over the one the old session ran.
+function chainModel(c, cfg) {
+  const pin = cfg && cfg.model && !(c && c.modelRejected === cfg.model) ? cfg.model : null;
+  return pin || (c && c.model) || null;
+}
+// A session on another model than config.model, while config.migrate is on, hands over at its next tool call.
+function needsMigrate(model, cfg) { return !!(cfg && cfg.migrate && cfg.model && model && !String(model).startsWith(cfg.model)); }
 
 function config() {
   let c = {};
@@ -212,7 +222,7 @@ const REAPED = new RegExp(
   '|(?:not|never|don\'t|do not|without)(?:\\s+\\S+){0,8}?\\s+(?:re)?start\\w*(?:\\s+\\S+){0,8}?\\s+(?:unless|until)\\s+(?:\\w+\\s+){0,2}?asked' +
   '|(?:re)?start\\w*(?:\\s+\\S+){0,4}?\\s+unasked' +
   '|stopped[\\s\\S]{0,80}?\\blow[- ](?:on |system )?memory[\\s\\S]{0,200}?\\b(?:says?\\s+(?:go|when|to|restart)|reply\\b)' +
-  `|without\\s+(?:${OWNER}'s|his|her|their|the owner's)\\s+(?:word|say-so)` +
+  `|without\\s+(?:${OWNER}'s|his|her|their|the owner's)\\s+(?:word|say-so)\\b` +
   `|needs?\\s+(?:${OWNER}'s|his|her|their|the owner's)\\s+word\\s+to\\s+(?:re)?start`, 'i');
 const WAITS = new RegExp(`\\b(?:only|once|when|until|if)\\s+(?:and\\s+(?:when|if)\\s+)?(?:${OWNER}|the owner|he|she|they)\\s+(?:says|asks|tells|confirms|approves|gives|decides|wants|replies|answers|has\\s+(?:said|asked|picked|chosen|approved|confirmed|decided))` +
   `|\\bon\\s+(?:${OWNER}'s|his|her|their|the owner's)\\s+(?:word|say-so|go)\\b` +
@@ -289,8 +299,12 @@ function jobPending(name, cfg, c = null, now = Date.now()) {
 // answer for several minutes: measured, one job was looked at in 5 and 3 min, each session handed off the same wait,
 // and the chain woke three times in 8 min for one checkup. One look per checkup is enough.
 const LOOKED_MS = 15 * 60e3; // a look counts for this long
+// The chain's OTHER jobs: a session that looked at one saw the line they all stand in. Measured: four queued jobs of one
+// chain answered "late" in turn and started four sessions that changed nothing. An ended job wakes the chain at once, so
+// nothing is lost by the longer quiet.
+const LOOKED_CHAIN_MS = 2 * 3600e3;
 function looked(c, name, now = Date.now()) {
-  return !!(c && c.looked && c.looked.job === name && now - c.looked.at < LOOKED_MS);
+  return !!(c && c.looked && now - c.looked.at < (c.looked.job === name ? LOOKED_MS : LOOKED_CHAIN_MS));
 }
 
 // 'pending' (queued or running), 'checkup' (the same, but stuck or late) or 'over' (ended, unknown, no queue configured).
@@ -442,6 +456,33 @@ function touchesOtherChains(toolInput) {
 function ownerNamesChains(prompt) {
   return typeof prompt === 'string' && !prompt.startsWith('[autosplit') && /auto[\s-]*split|\bchains?\b/i.test(prompt);
 }
+// A SHORT owner question about sessions starting, continuing or dying ("Did you start") opens the read-only status only
+// (readsChainStatusOnly). Short, because a pasted handover is long and talks about sessions too.
+const ASKS_SESSIONS_MAX = 400;
+function ownerAsksAboutSessions(prompt) {
+  return typeof prompt === 'string' && prompt.length < ASKS_SESSIONS_MAX && !prompt.startsWith('[autosplit') && !isNotification(prompt)
+    && /\b(?:sessions?|continu\w*|start(?:ed|s)?|die[ds]?|dead|split)\b/i.test(prompt);
+}
+function readsChainStatusOnly(toolName, toolInput) {
+  if (['Read', 'Glob', 'Grep'].includes(toolName)) return true;
+  const cmd = toolInput && typeof toolInput.command === 'string' ? toolInput.command : '';
+  return /autosplit(?:\.js)?["']?\s+status\b/i.test(cmd) && !/autosplit(?:\.js)?["']?\s+(?:stop|retry)\b/i.test(cmd) && !/autosplit[\\/]+chains\b/i.test(cmd);
+}
+// A session whose folder is autosplit itself (this checkout, or a "<folder>-wt-*" worktree beside it) is working on
+// autosplit, and must read chain records to measure it. It may read; stop, retry and writes stay refused.
+function worksOnAutosplit(cwd) {
+  if (typeof cwd !== 'string' || !cwd) return false;
+  const rel = path.relative(path.dirname(__dirname), path.resolve(cwd));
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false;
+  const top = rel.split(/[\\/]/)[0].toLowerCase(); const own = path.basename(__dirname).toLowerCase();
+  return top === own || (top.startsWith(own + '-wt-') && top.length > own.length + 4);
+}
+function readsChainsOnly(toolName, toolInput) {
+  if (/^(?:Read|Glob|Grep)$/.test(toolName)) return true;
+  if (!['Bash', 'PowerShell'].includes(toolName)) return false;
+  const cmd = toolInput && typeof toolInput.command === 'string' ? toolInput.command : '';
+  return !/autosplit(?:\.js)?["']?\s+(?:stop|retry)\b/i.test(cmd);
+}
 // A chain whose sessions run through the Claude app's bridge (started by the model with
 // create_session): the hook drives it, never the conductor.
 function isBridge(c) { return !!(c && c.host && Object.prototype.hasOwnProperty.call(c.host, 'bridge')); }
@@ -457,7 +498,8 @@ function bridgeArgs(c, cfg) {
   // extra_allowed_tools,  create_session drops an entry the parent
   // does not hold, and whether the server's needs_approval honours it is not yet proven (docs/DESIGN.md).
   const args = { title: C.sessionName(c, c.host.n, cfg), prompt: C.buildPrompt(c, c.host.n, cfg, BRIDGE_HANDOFF), extra_allowed_tools: [BRIDGE_TOOL_CREATE, BRIDGE_TOOL_ARCHIVE] };
-  if (c.model) args.model = c.model;
+  const m = chainModel(c, cfg);
+  if (m) args.model = m;
   return args;
 }
 // create_session returned `id` for the waiting session c.host.n: the chain runs there now.
@@ -560,7 +602,7 @@ function continuationStarted(c, ownSid) {
 
 module.exports = {
   continuationStarted, looksLikeHandover, isNotification, lastActivityAt, declaredDone, claudePid,
-  P, DEFAULTS, config, isDisabled, ensureDirs, writeJson, readJson, log,
+  P, DEFAULTS, config, chainModel, needsMigrate, isDisabled, ensureDirs, writeJson, readJson, log,
   lastUsage, firstUsage, subagentTranscript, handoffPath, jobCommandName, SCHEMA_TEXT, OWNER, blockedOf, validateHandoff, readHandoff, namedJobs, jobPending, jobState, looked, proseWait, declaredWait, readyOrder, waitsNow,
-  loadState, saveState, loadChain, saveChain, saveChainPatient, listChains, newChainId, childPermissionMode, firstPrompt, appContinuations, sessionConfigDir, configDirOfTranscript, OWN_CHAIN_RULE, touchesOtherChains, ownerNamesChains, isBridge, bridgeArgs, recordBridged, unstartedMinutes, isAlive, normDir,
+  loadState, saveState, loadChain, saveChain, saveChainPatient, listChains, newChainId, childPermissionMode, firstPrompt, appContinuations, sessionConfigDir, configDirOfTranscript, OWN_CHAIN_RULE, touchesOtherChains, ownerNamesChains, ownerAsksAboutSessions, readsChainStatusOnly, worksOnAutosplit, readsChainsOnly, isBridge, bridgeArgs, recordBridged, unstartedMinutes, isAlive, normDir,
 };

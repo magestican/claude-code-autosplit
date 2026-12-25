@@ -1,0 +1,47 @@
+// The whole suite, in five parts at the same time: node scripts/gate.js
+// Every test runs, once. test/autosplit.test.js holds most of the time and ran one test after another; its tests each have
+// their own temp home, so its V tests, its C tests, its H and W tests and all the others run beside each other.
+// "<" is left out: Node also matches the pattern against its own <root>, and then every test runs in that part.
+// The count is checked: a test that ran in no part, or in two, is red.
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+const ROOT = path.join(__dirname, '..');
+const T = path.join(ROOT, 'test');
+const BIG = 'autosplit.test.js';
+const others = fs.readdirSync(T).filter((f) => f.endsWith('.test.js') && f !== BIG).map((f) => path.join(T, f));
+const PARTS = [
+  ['V tests', ['--test-name-pattern', '/^V/', path.join(T, BIG)]],
+  ['C tests', ['--test-name-pattern', '/^C/', path.join(T, BIG)]],
+  ['H and W tests', ['--test-name-pattern', '/^[HW]/', path.join(T, BIG)]],
+  ['rest of autosplit.test.js', ['--test-name-pattern', '/^[^VCHW<]/', path.join(T, BIG)]],
+  ['other files', others],
+];
+const n = (out, k) => Number((new RegExp(`^(?:#|ℹ) ${k} (\\d+)`, 'm').exec(out) || [])[1] || 0);
+
+function part([name, args]) {
+  return new Promise((resolve) => {
+    const t0 = Date.now();
+    const p = spawn(process.execPath, ['--test', '--test-reporter=tap', ...args], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { out += d; });
+    p.on('close', (code) => {
+      const r = { name, code, out, pass: n(out, 'pass'), fail: n(out, 'fail'), s: Math.round((Date.now() - t0) / 1000) };
+      console.log(`${name}: exit ${code}, ${r.pass} passed, ${r.fail} failed, ${r.s} s`);
+      resolve(r);
+    });
+  });
+}
+
+(async () => {
+  const t0 = Date.now();
+  const rs = await Promise.all(PARTS.map(part));
+  for (const r of rs.filter((x) => x.code || x.fail)) console.log(`\n===== ${r.name}\n${r.out.split(/^(?=# Subtest: )/m).filter((b) => /^not ok/m.test(b)).join('') || r.out}`);
+  const defined = (fs.readFileSync(path.join(T, BIG), 'utf8').match(/^test\(/gm) || []).length;
+  const ran = rs.slice(0, 4).reduce((a, r) => a + r.pass + r.fail, 0);
+  if (ran !== defined) console.log(`RED: ${BIG} has ${defined} tests, ${ran} ran`);
+  const red = ran !== defined || rs.some((r) => r.code || r.fail || !r.pass);
+  console.log(`${red ? 'RED' : 'GREEN'}: ${rs.reduce((a, r) => a + r.pass, 0)} passed, ${rs.reduce((a, r) => a + r.fail, 0)} failed, ${Math.round((Date.now() - t0) / 1000)} s`);
+  process.exit(red ? 1 : 0);
+})();

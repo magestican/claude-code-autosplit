@@ -25,10 +25,10 @@ for (const [file, from, to, name] of run) {
   if (!orig.includes(from)) { console.log(`SKIP (anchor not found, fix the mutation): ${file}: ${from}`); continue; }
   fs.writeFileSync(f, orig.replace(from, to));
   const landed = fs.readFileSync(f, 'utf8') !== orig;
-  const r = spawnSync(process.execPath, ['--test', '--test-name-pattern', name, path.join(ROOT, 'test', 'autosplit.test.js'), path.join(ROOT, 'test', 'done.test.js'), path.join(ROOT, 'test', 'handshake.test.js'), path.join(ROOT, 'test', 'perm-dialog.test.js'), path.join(ROOT, 'test', 'job-pending.test.js'), path.join(ROOT, 'test', 'folder-turns.test.js')], { encoding: 'utf8', timeout: 180000 });
+  const r = spawnSync(process.execPath, ['--test', '--test-name-pattern', name, path.join(ROOT, 'test', 'autosplit.test.js'), path.join(ROOT, 'test', 'done.test.js'), path.join(ROOT, 'test', 'handshake.test.js'), path.join(ROOT, 'test', 'perm-dialog.test.js'), path.join(ROOT, 'test', 'job-pending.test.js'), path.join(ROOT, 'test', 'folder-turns.test.js'), path.join(ROOT, 'test', 'model-migrate.test.js'), path.join(ROOT, 'test', 'hook-stdin.test.js'), path.join(ROOT, 'test', 'dead-close.test.js')], { encoding: 'utf8', timeout: 900000 });
   fs.writeFileSync(f, orig);
   const failed = /(?:#|ℹ) fail [1-9]/.test(r.stdout); // tap on Node 20, spec on Node 26
-  console.log(`${failed && landed ? 'PROVEN' : 'NOT PROVEN'}  ${name.trim()}  ${file}: ${from.slice(0, 60)}${landed ? '' : ' (mutation did not land)'}`);
+  console.log(`${failed && landed ? 'PROVEN' : r.error ? 'STOPPED AT 900 s, says nothing' : 'NOT PROVEN'}  ${name.trim()}  ${file}: ${from.slice(0, 60)}${landed ? '' : ' (mutation did not land)'}`);
   if (failed && landed) ok++;
 }
 console.log(`${ok}/${run.length} guards proven`);

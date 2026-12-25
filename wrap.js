@@ -28,6 +28,25 @@ function resetTerminal() {
 }
 function waitExit(child) { return new Promise((r) => { if (child.exitCode !== null || child.signalCode) r(child.exitCode); else child.once('exit', (code) => r(code)); }); }
 
+// A wrapper lives as long as its chain: days and 60+ sessions. After an update it kept the old code, so a fixed bug went on
+// happening for as long as the chain ran. So between sessions, a wrapper whose code changed starts a fresh wrapper for its chain in this same
+// terminal and waits for it (the terminal's own process must stay, or the window closes). AUTOSPLIT_CODE_FILES
+// (path-delimited) points tests at a copy.
+const path = require('path');
+const CODE_FILES = process.env.AUTOSPLIT_CODE_FILES ? process.env.AUTOSPLIT_CODE_FILES.split(path.delimiter)
+  : ['wrap.js', 'conductor.js', 'lib.js', 'terminals.js', 'autosplit.js'].map((f) => path.join(__dirname, f));
+function codeStamp() { return CODE_FILES.map((f) => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } }).join(','); }
+const BOOT_STAMP = codeStamp();
+async function handOverIfChanged(c) {
+  if (codeStamp() === BOOT_STAMP) return false;
+  const child = spawn(process.execPath, [path.join(__dirname, 'autosplit.js'), 'run', '--chain', c.id, '--wrap', c.host.wrap],
+    { stdio: 'inherit', env: { ...process.env, AUTOSPLIT_RELOADED_FROM: String(process.pid) } });
+  L.log('wrap', `code changed: a fresh wrapper takes chain ${c.id} (pid ${child.pid}); this one waits for it`);
+  child.on('error', (e) => L.log('wrap', `could not start a fresh wrapper for ${c.id}: ${e.message}`));
+  const code = await waitExit(child);
+  process.exit(code || 0);
+}
+
 function hosted(wrap) { return L.listChains().find((c) => c.host && c.host.wrap === wrap && c.status === 'queued'); }
 
 // Phase 1: the owner's own session, with the hooks told (AUTOSPLIT_WRAP) that a wrapper waits.
@@ -69,7 +88,8 @@ async function runUser(userArgs) {
 async function runChain(id, wrap) {
   let c = L.loadChain(id);
   if (!c) { say(`no chain ${id}`); process.exit(1); }
-  if (c.host && c.host.pid && c.host.pid !== process.pid && L.isAlive(c.host.pid)) { say(`chain ${id} already runs in another terminal (pid ${c.host.pid})`); process.exit(1); }
+  const handedFrom = Number(process.env.AUTOSPLIT_RELOADED_FROM) || 0; // the wrapper before this one, still waiting for it
+  if (c.host && c.host.pid && c.host.pid !== process.pid && c.host.pid !== handedFrom && L.isAlive(c.host.pid)) { say(`chain ${id} already runs in another terminal (pid ${c.host.pid})`); process.exit(1); }
   c.host = { wrap: wrap || crypto.randomBytes(6).toString('hex'), pid: process.pid, since: Date.now(), marksClose: true, terminal: (c.host && c.host.terminal) || T.detect() };
   if (c.status === 'running' && !c.runs.some((r) => !r.endedAt)) c.status = 'queued';
   L.saveChainPatient(c);
@@ -87,8 +107,15 @@ async function runChain(id, wrap) {
         say(`chain ${c.id} ${c.status.toUpperCase()} after ${c.runs.length} session(s)${c.reason ? ' (' + c.reason + ')' : ''}. ${String(c.summary || '').slice(0, 300)}${b}`);
         return process.exit(0);
       }
+      if (c.status === 'queued' && !cur && (!c.host || c.host.pid !== process.pid)) {
+        // `autosplit.js release` took the chain from this terminal: the conductor waits for it with no window.
+        say(`chain ${c.id} was released from this terminal; it stays queued and opens a new one when it can start.`);
+        L.log('wrap', `chain ${c.id}: released, exiting`);
+        return process.exit(0);
+      }
       if (c.status === 'queued' && !cur) {
-        // The folder too, not only the chain's own wait (RD2 2026-12-08: a wrapper that started its next run without looking put
+        if (await handOverIfChanged(c)) return;
+        // The folder too, not only the chain's own wait (measured: a wrapper that started its next run without looking put
         // two sessions in one checkout, and kept a chain queued in that folder waiting until a tick fell between two runs).
         let why = L.isDisabled(cfg) ? 'autosplit is disabled' : fs.existsSync(L.P.pause) ? 'autosplit is paused' : C.waitHold(c, cfg) || '';
         if (!why) { const hold = C.folderHold(c, L.listChains(), cfg); C.noteHold(c, hold, 'wrap'); why = hold || ''; }
@@ -107,8 +134,16 @@ async function runChain(id, wrap) {
         if (cur.exit !== undefined) {
           const selfExit = !r.closedAt && !r.killedAt;
           r.exitCode = cur.exit;
-          // A resume that died before its prompt arrived is not the owner closing the window (chain 2149, 2026-12-03).
-          const deadResume = selfExit && r.resume && !!cur.exit && !(L.loadState(r.sid).prompts || []).some((t) => t >= r.startedAt);
+          // A resume that died before its prompt arrived is not the owner closing the window .
+          const unprompted = selfExit && !!cur.exit && !(L.loadState(r.sid).prompts || []).some((t) => t >= r.startedAt);
+          const deadResume = unprompted && r.resume;
+          // Nor is a fresh start that died the same way (measured: exit 1 after 5 s, and the chain stood still).
+          // It never started: finalize tries it again after a pause, at most maxNoStarts times.
+          const deadStart = unprompted && !r.resume;
+          if (deadStart) {
+            r.noStart = true; r.diedAtStart = cur.exit;
+            L.log('wrap', `run ${id}#${r.n}: claude ended with exit ${cur.exit} after ${Math.round((Date.now() - r.startedAt) / 1000)} s, before its prompt`);
+          }
           if (deadResume) c.errorRetries = 0;
           resetTerminal();
           C.finalize(c, r, cfg);
@@ -117,7 +152,7 @@ async function runChain(id, wrap) {
           if (deadResume && after && after.status === 'queued') {
             C.startFresh(after, `claude --resume ended with exit ${r.exitCode} before its prompt`);
             L.saveChain(after);
-          } else if (selfExit && after && after.status === 'queued') {
+          } else if (selfExit && !deadStart && after && after.status === 'queued') {
             C.finish(after, 'stopped', `the session was closed in the terminal; to continue: node "${require('path').join(__dirname, 'autosplit.js')}" retry ${id}`);
           } else if (after && after.status === 'queued') say(`session ${r.n} handed off; the next one starts here.`);
           continue;
