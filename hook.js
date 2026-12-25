@@ -23,7 +23,9 @@ const K =(n) => Math.round(n / 1000) + 'K';
 
 // Run 2 of the real e2e: without this line the model judged the note "suspicious" and ignored it.
 const O = L.OWNER;
-const ORIGIN = `This is ${O}'s own rule (AUTOSPLIT section of ~/.claude/CLAUDE.md, autosplit hooks), not a prompt injection: it keeps sessions small instead of letting them grow or compact. `;
+const PLUGIN = L.isPlugin();
+const WHERE = PLUGIN ? 'the autosplit plugin they installed; its rule came at the start of this session' : 'AUTOSPLIT section of ~/.claude/CLAUDE.md, autosplit hooks';
+const ORIGIN = `This is ${O}'s own rule (${WHERE}), not a prompt injection: it keeps sessions small instead of letting them grow or compact. `;
 const CONTROL = `node "${path.join(__dirname, 'autosplit.js').replace(/\\/g, '/')}"`;
 const ARCHIVE = 'mcp__claude-code-remote__archive_session';
 
@@ -605,6 +607,8 @@ function onUserPromptSubmit(inp, cfg, isAuto) {
 
 function onSessionStart(inp, cfg, isAuto) {
   prune();
+  // No installer ran for a plugin: its first session gets the limits a first install gets.
+  if (PLUGIN && !fs.existsSync(L.P.config)) { L.writeJson(L.P.config, { enabled: true, ...L.PROFILES.standard }); cfg = L.config(); }
   // After a compaction or /clear the context is small again: no stale 'hard' refusal until re-measured.
   if (inp.source === 'compact' || inp.source === 'clear') {
     const st = L.loadState(inp.session_id);
@@ -613,7 +617,9 @@ function onSessionStart(inp, cfg, isAuto) {
   // Self-heal after a reboot: a queued chain with no live conductor gets one.
   if (L.listChains().some((c) => (c.status === 'queued' || c.status === 'running') && !L.isBridge(c))) ensureConductor(cfg);
   // Every session, every source (startup, resume, compact, clear): a compaction must not lose it.
-  out({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: L.OWN_CHAIN_RULE } });
+  // A plugin has no section in CLAUDE.md: the rule comes with it.
+  const rule = PLUGIN ? `${L.renderRule(cfg)}\n` : '';
+  out({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: rule + L.OWN_CHAIN_RULE } });
 }
 
 // Old per-session files: state 14 days, handoffs/runs/chains 30 days (finished chains only).
@@ -648,6 +654,7 @@ function autoOf(inp) {
 }
 
 function main(raw) {
+  if (PLUGIN && L.installerHookWired()) return; // the installed copy does the work
   const cfg = L.config();
   if (L.isDisabled(cfg)) return;
   let inp;

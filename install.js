@@ -18,6 +18,7 @@ const { spawnSync, execFileSync } = require('child_process');
 const L = require('./lib');
 
 const DIR = __dirname;
+const { PROFILES, renderRule } = L;
 const HOOK_CMD = `node "${DIR.replace(/\\/g, '/')}/hook.js"`;
 const PERMISSION_CMD = `node "${DIR.replace(/\\/g, '/')}/permission-request.js"`;
 const SESSION_TOOLS = ['mcp__claude-code-remote__create_session', 'mcp__claude-code-remote__archive_session'];
@@ -29,13 +30,6 @@ const argv = process.argv.slice(2);
 const uninstall = argv.includes('--uninstall');
 const opt = (k) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : null; };
 const say = (m) => console.log(m);
-
-// A 200K window compacts near the top: split well before it, with room for a fresh start.
-const STANDARD = { softTokens: 100000, hardTokens: 130000, ceilingTokens: 150000, minGrowthTokens: 30000, renudgeTokens: 8000 };
-const PROFILES = {
-  standard: STANDARD,
-  large: { softTokens: 200000, hardTokens: 260000, ceilingTokens: 360000, minGrowthTokens: 100000, renudgeTokens: 15000 },
-};
 
 function preflight() {
   for (const f of ['lib.js', 'hook.js', 'conductor.js', 'autosplit.js', 'wrap.js', 'terminals.js']) {
@@ -141,12 +135,6 @@ function scheduledTask(cfg) {
   execFileSync('schtasks', ['/create', '/tn', cfg.taskName, '/xml', xmlFile, '/f'], { stdio: 'pipe' });
   execFileSync('schtasks', ['/query', '/tn', cfg.taskName], { stdio: 'pipe' });
   say(`4/5 scheduled task "${cfg.taskName}" registered (logon + on demand)`);
-}
-
-function renderRule(cfg) {
-  const K = (n) => Math.round(n / 1000);
-  const vars = { OWNER: cfg.ownerName || 'the user', DIR: DIR, CONFIG: L.P.config, CLI: path.join(DIR, 'autosplit.js'), SOFT: K(cfg.softTokens), HARD: K(cfg.hardTokens), GROWTH: K(cfg.minGrowthTokens) };
-  return fs.readFileSync(path.join(DIR, 'docs', 'CLAUDE-RULE.md'), 'utf8').replace(/\{\{(\w+)\}\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
 }
 
 function claudeMd(cfg) {

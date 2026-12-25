@@ -1,0 +1,12 @@
+{
+  "name": "magestican",
+  "owner": { "name": "magestican", "url": "https://github.com/magestican" },
+  "description": "Plugins by magestican for Claude Code",
+  "plugins": [
+    {
+      "name": "autosplit",
+      "source": "./",
+      "description": "Ends a Claude Code session before its context gets expensive or compacts, and continues the remaining work in a fresh session."
+    }
+  ]
+}

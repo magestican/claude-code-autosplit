@@ -97,6 +97,33 @@ function chainModel(c, cfg) {
 // A session on another model than config.model, while config.migrate is on, hands over at its next tool call.
 function needsMigrate(model, cfg) { return !!(cfg && cfg.migrate && cfg.model && model && !String(model).startsWith(cfg.model)); }
 
+// A 200K window compacts near the top: split well before it, with room for a fresh start.
+const STANDARD = { softTokens: 100000, hardTokens: 130000, ceilingTokens: 150000, minGrowthTokens: 30000, renudgeTokens: 8000 };
+const PROFILES = {
+  standard: STANDARD,
+  large: { softTokens: 200000, hardTokens: 260000, ceilingTokens: 360000, minGrowthTokens: 100000, renudgeTokens: 15000 },
+};
+
+function renderRule(cfg) {
+  const K = (n) => Math.round(n / 1000);
+  const vars = { OWNER: cfg.ownerName || 'the user', DIR: __dirname, CONFIG: P.config, CLI: path.join(__dirname, 'autosplit.js'), SOFT: K(cfg.softTokens), HARD: K(cfg.hardTokens), GROWTH: K(cfg.minGrowthTokens) };
+  return fs.readFileSync(path.join(__dirname, 'docs', 'CLAUDE-RULE.md'), 'utf8').replace(/\{\{(\w+)\}\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+}
+
+// This process is a hook that Claude Code started from the installed plugin. The variable alone is not enough: a session
+// started from another plugin's hook carries that plugin's value.
+const samePath = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b);
+function isPlugin() {
+  const root = process.env.CLAUDE_PLUGIN_ROOT;
+  return !!root && samePath(path.resolve(root), path.resolve(__dirname));
+}
+// install.js wired its own hook in settings.json: two copies would measure, ask and count every session twice.
+function installerHookWired() {
+  const dir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  let s; try { s = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8')); } catch { return false; }
+  return Object.values(s.hooks || {}).flat().some((g) => ((g && g.hooks) || []).some((h) => /autosplit[^"'\/\\]*[\/\\]hook\.js/.test(String((h && h.command) || ''))));
+}
+
 function config() {
   let c = {};
   try { c = JSON.parse(fs.readFileSync(P.config, 'utf8')); } catch {}
@@ -602,7 +629,7 @@ function continuationStarted(c, ownSid) {
 
 module.exports = {
   continuationStarted, looksLikeHandover, isNotification, lastActivityAt, declaredDone, claudePid,
-  P, DEFAULTS, config, chainModel, needsMigrate, isDisabled, ensureDirs, writeJson, readJson, log,
+  P, DEFAULTS, PROFILES, renderRule, isPlugin, installerHookWired, config, chainModel, needsMigrate, isDisabled, ensureDirs, writeJson, readJson, log,
   lastUsage, firstUsage, subagentTranscript, handoffPath, jobCommandName, SCHEMA_TEXT, OWNER, blockedOf, validateHandoff, readHandoff, namedJobs, jobPending, jobState, looked, proseWait, declaredWait, readyOrder, waitsNow,
   loadState, saveState, loadChain, saveChain, saveChainPatient, listChains, newChainId, childPermissionMode, firstPrompt, appContinuations, sessionConfigDir, configDirOfTranscript, OWN_CHAIN_RULE, touchesOtherChains, ownerNamesChains, ownerAsksAboutSessions, readsChainStatusOnly, worksOnAutosplit, readsChainsOnly, isBridge, bridgeArgs, recordBridged, unstartedMinutes, isAlive, normDir,
 };

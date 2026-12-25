@@ -1,6 +1,6 @@
 {
   "name": "claude-code-autosplit",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Claude Code sessions split themselves before they get expensive or compact, and the work continues in a fresh session.",
   "private": true,
   "license": "MIT",
