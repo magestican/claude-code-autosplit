@@ -677,10 +677,13 @@ function finish(late) {
   process.exit(0);
 }
 // Never hold a session up if stdin stays open. On a loaded machine this timer can be due before the input that already
-// waits is read, so reading gets 250 ms more, and what came is acted on (tests SI1..SI3: a lost prompt left no
-// state file and no log line, and the conductor waited for that session until its start limit).
+// waits is read, so reading gets 250 ms more, and what came is acted on (tests SI1..SI4: a lost prompt left no
+// state file and no log line, and the conductor waited for that session until its start limit). The 250 ms come in five
+// steps, each with a turn of the event loop that reads (setImmediate runs after it): one 250 ms timer was used up whole
+// by a single stall, and the process ended with its input unread.
 const STDIN_MS = Number(process.env.AUTOSPLIT_HOOK_STDIN_MS) || 8000;
-setTimeout(() => setTimeout(() => finish(true), 250), STDIN_MS).unref();
+const grace = (steps) => (steps ? setTimeout(() => setImmediate(grace, steps - 1), 50) : finish(true));
+setTimeout(() => grace(5), STDIN_MS).unref();
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (d) => { raw += d; });
 process.stdin.on('end', () => finish(false));

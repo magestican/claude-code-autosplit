@@ -1,5 +1,5 @@
 'use strict';
-// SI1..SI3: a hook that is late to its own input must still act on it, and must never vanish without a trace.
+// SI1..SI4: a hook that is late to its own input must still act on it, and must never vanish without a trace.
 // Measured: V4 failed at 120 s in a loaded full suite (cpu 91 %) and its dump held no state
 // file and no hook-errors.log at all. The one silent way out of hook.js was its 8 s stdin watchdog: on a loaded machine the
 // timer is due before the waiting input is read, the process exits, and the session's prompt is lost. In production the
@@ -43,7 +43,21 @@ test('SI1 the hook was held up past its time limit with the input waiting: the p
     const iv = setInterval(() => { if (fs.existsSync(held)) { clearInterval(iv); s.end(input(home)); } }, 20);
   }, { NODE_OPTIONS: `--require "${slow.replace(/\\/g, '/')}"` });
   assert.strictEqual(code, 0);
-  assert.strictEqual((state(home) || { prompts: [] }).prompts.length, 1, 'the prompt is on file');
+  assert.strictEqual((state(home) || { prompts: [] }).prompts.length, 1, `the prompt is on file; hook-errors.log: ${errors(home)}`);
+});
+
+test('SI4 the hold comes after the time limit, in the extra time for reading: the prompt is still saved', async () => {
+  const home = mkHome();
+  // The cause of a red SI1 on a loaded machine: the limit had passed before the hold, so one hold used up all the extra time
+  // and the process ended 3 ms after it, with the input waiting for more than a second.
+  // The hold sits in setImmediate, right before the turn's timers: that is where the overdue timer runs before the input is read.
+  const slow = path.join(home, 'slow.js'); const held = path.join(home, 'held');
+  fs.writeFileSync(slow, `setImmediate(() => setTimeout(() => setImmediate(() => { require('fs').writeFileSync(${JSON.stringify(held)}, ''); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500); }), 10));\n`);
+  const code = await runHook(home, (s) => {
+    const iv = setInterval(() => { if (fs.existsSync(held)) { clearInterval(iv); s.end(input(home)); } }, 20);
+  }, { AUTOSPLIT_HOOK_STDIN_MS: '1', NODE_OPTIONS: `--require "${slow.replace(/\\/g, '/')}"` });
+  assert.strictEqual(code, 0);
+  assert.strictEqual((state(home) || { prompts: [] }).prompts.length, 1, `the prompt is on file; hook-errors.log: ${errors(home)}`);
 });
 
 test('SI2 whole input but stdin stays open: acted on once, at the time limit', async () => {

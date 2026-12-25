@@ -313,8 +313,9 @@ const M = [
   ['install.js', 'if (s.idleCompaction === undefined) s.idleCompaction = false;', '', 'I5 '],
   ['install.js', 'if (s.idleCompaction === undefined) s.idleCompaction', 's.idleCompaction', 'I5 '],
   // a hook late to its own input (test/hook-stdin.test.js)
-  ['hook.js', 'setTimeout(() => setTimeout(() => finish(true), 250), STDIN_MS)', 'setTimeout(() => finish(true), STDIN_MS)', 'SI1 '],
-  ['hook.js', 'setTimeout(() => setTimeout(() => finish(true), 250), STDIN_MS)', 'setTimeout(() => process.exit(0), STDIN_MS)', 'SI2 '],
+  ['hook.js', 'setTimeout(() => grace(5), STDIN_MS)', 'setTimeout(() => finish(true), STDIN_MS)', 'SI1 '],
+  ['hook.js', 'setTimeout(() => grace(5), STDIN_MS)', 'setTimeout(() => process.exit(0), STDIN_MS)', 'SI2 '],
+  ['hook.js', 'setTimeout(() => setImmediate(grace, steps - 1), 50)', 'setTimeout(() => finish(true), 250)', 'SI4 '],
   ['hook.js', "    else L.log('hook-errors', `no complete input", "    else if (0) L.log('hook-errors', `no complete input", 'SI3 '],
   // a closed session whose process lived on (test/dead-close.test.js)
   ['conductor.js', '  if (r.closedAt) { recheckClosed(c, r, cfg); return; }', '  if (r.closedAt) return;', 'DD1a '],
