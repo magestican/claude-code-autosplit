@@ -2,10 +2,10 @@
 
 autosplit ends a Claude Code session before its context gets expensive or compacts, then continues the remaining work in a fresh session. You do not paste a handover or re-explain anything. Each continuation is a normal interactive session that you can watch and type into.
 
-<picture>
+<p><picture>
   <source media="(max-width: 600px)" srcset="docs/split-phone.png">
   <img src="docs/split.png" alt="Two terminal windows. In session 1, autosplit says the context is 104K, asks for a handoff file and accepts it. Session 2 then opens by itself with the goal, what session 1 did, and its first task: show overdue tasks in red.">
-</picture>
+</picture></p>
 
 The picture shows autosplit's own output from a scripted run on a small example project. I shortened it where you see "…".
 
