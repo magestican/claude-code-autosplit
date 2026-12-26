@@ -483,8 +483,13 @@ test('C2 no progress on the same task: the next start is delayed, and only maxSt
   assert.strictEqual(k.length, 4, 'one first session, then three that repeat it unchanged');
   const gap = (i) => c.runs[i].startedAt - c.runs[i - 1].endedAt;
   // Which starts were delayed is read from the log: an undelayed start took 1325 ms on a full machine.
-  const delays = fs.readFileSync(path.join(home, 'logs', 'conductor.log'), 'utf8').match(/no change on "SAME" \(\d of 3\); next start after [\d.]+ min/g);
+  const LOG = fs.readFileSync(path.join(home, 'logs', 'conductor.log'), 'utf8');
+  const delays = LOG.match(/no change on "SAME" \(\d of 3\); next start after [\d.]+ min/g);
   assert.deepStrictEqual(delays, ['no change on "SAME" (1 of 3); next start after 0.02 min', 'no change on "SAME" (2 of 3); next start after 0.04 min'], 'the first repeat starts at once');
+  // The gaps alone prove nothing on a full machine: with the wait removed, slow starts still passed them. The set wait is in the log.
+  const until = [...LOG.matchAll(/ waits until (\S+); no session runs meanwhile/g)].map((m) => Date.parse(m[1]));
+  assert.strictEqual(until.length, 2, 'both delayed starts have a time before which no session starts');
+  until.forEach((t, i) => assert.ok(c.runs[i + 2].startedAt >= t, `start ${i + 2} came ${t - c.runs[i + 2].startedAt} ms before its time`));
   assert.ok(gap(2) >= 1200, `after one unchanged repeat the start waits 0.02 min (${gap(2)} ms)`);
   assert.ok(gap(3) >= 2400, `the wait doubles (${gap(3)} ms)`);
 });
