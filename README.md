@@ -113,8 +113,8 @@ Read this before you install, because the hooks run in every Claude Code session
 
 ## Risks you accept
 
-- **Continuations run without you.** A chain can spend usage while you are away. The caps are 8 sessions per chain, 30 per day and 2 at once, and you can change them.
-- **Continuations inherit the permission mode of the session they came from.** If you run with `bypassPermissions`, so do they. A chain started in that mode keeps making changes without asking until it finishes or hits a cap, so start in the mode you would trust unattended.
+- **Continuations run without you.** A chain can spend usage while you are away. The caps are 8 sessions per chain and 30 per day, and you can change them. Chains in one folder take turns, but chains in different folders run at the same time, and nothing limits how many. (Earlier versions of this page promised at most 2 at once. That was wrong.)
+- **Continuations inherit the permission mode of the session they came from.** The exception is `bypassPermissions`: a chain from such a session stops and says so, unless you set `allowBypassPermissions` to `true`. Then it keeps making changes without asking until it finishes or hits a cap.
 - **A handoff can lose context.** The new session knows only what the handoff says. Good handoffs quote your decisions, but a model can still leave something out.
 - **Claude Code can change underneath it.** autosplit reads transcripts and hook payloads, and an update could change either one. If the hook hits an error, it lets the session carry on normally.
 
@@ -146,7 +146,7 @@ After a handoff, the session closes about 8 seconds later and the next one start
 
 Sessions started with plain `claude` continue in a new window of the same terminal instead, one window per chain. autosplit detects Windows Terminal, iTerm, Terminal.app, tmux, WezTerm, kitty, gnome-terminal, konsole and alacritty, and otherwise uses the operating system default.
 
-Sessions running through the Claude app or remote control continue as another app session, using `create_session`. The new session then archives the one before it so that idle sessions do not hold bridge slots. That call needs `mcp__claude-code-remote__archive_session` in your `permissions.allow`. The installer does not add it, so that choice stays with you. Without it, the old session simply stays open.
+Sessions running through the Claude app or remote control continue as another app session, using `create_session`. The new session then archives the one before it so that idle sessions do not hold bridge slots. That call needs `mcp__claude-code-remote__archive_session` in your `permissions.allow`. The installer does not add it, so that choice stays with you. Without it, the call asks for your approval, or with `approveContinuation` on the hook answers for that one call. If it is refused, the old session simply stays open.
 
 Each of those `create_session` calls asks for your approval, so an app chain waits until you answer. If you want it to run unattended, set `approveContinuation` to `true`. The hook then approves that one call, and only when the session, the tool and every argument match what autosplit asked for. It is off by default because it answers a permission prompt for you.
 
@@ -194,7 +194,7 @@ These four can also be set for one model: see [Limits per model](#limits-per-mod
 | `maxSessionsPerDay` | 30 | continuations per day |
 | `launchGapSeconds` | 30 | spacing between new chains starting; one chain per folder at a time |
 | `terminal` | `auto` | or `console`, `wt`, `terminal-app`, `iterm`, `tmux`, `gnome-terminal`, `konsole`, `kitty`, `wezterm`, `alacritty`, `xterm` |
-| `terminalCommand` | null | your own opener as an argv array, with `{node}`, `{launcher}`, `{spec}`, `{title}`, `{cwd}` |
+| `terminalCommand` | null | your own opener as an argv array, with `{argv}` as an entry of its own, or `{command}`, `{title}` and `{cwd}` inside an entry |
 | `wrapGraceSeconds` | 8 | `run`: quiet time after a handoff before the next session |
 | `closeGraceSeconds` | 60 | new terminal: quiet time before the window closes |
 | `releaseGraceSeconds` | 2 | after the session ran `autosplit.js done`: it closes and the next starts this long after its turn ends |
@@ -213,7 +213,8 @@ These four can also be set for one model: see [Limits per model](#limits-per-mod
 | `stuckBackoffMinutes` / `stuckBackoffMaxMinutes` | 15 / 120 | a session that changed nothing and kept the same next task delays the next start: 15, 30, 60, 120 min |
 | `maxStuck` | 6 | that many such sessions in a row end the chain as `stuck` |
 | `remoteControl` | false | `true` also lists continuations in the Claude app, and needs a claude.ai login |
-| `approveContinuation` | false | `true`: the hook approves autosplit's own `create_session` call (exact arguments only); re-run `install.js` and it also adds allow rules and a PermissionRequest hook for `create_session` / `archive_session` (by tool name) |
+| `approveContinuation` | false | `true`: the hook approves autosplit's own `create_session` call (exact arguments only); re-run `install.js` and it also wires a PermissionRequest hook that answers for that call and for closing the session before it. No allow rule is added |
+| `allowBypassPermissions` | false | `true`: a chain from a `bypassPermissions` session goes on in that mode, unattended; `false`: it stops and says so |
 | `ownerName` | `the user` | how the notes refer to you |
 
 `--soft <K>` and `--hard <K>` on `install.js` change the sizes without editing the file.

@@ -1,4 +1,4 @@
-# Types a line into the console that process -TargetPid runs in, as if a person had typed it there.
+# Types /exit, and nothing else, into the console that process -TargetPid runs in, as if a person had typed it there.
 # autosplit uses it to end a finished continuation with "/exit", so Claude Code's own shutdown runs and
 # archives the Remote Control session (taskkill /F skips that shutdown and the session stays listed
 # in the Claude app as an idle entry; measured 2026-11-10: 80 of them).
@@ -6,7 +6,6 @@
 # Windows PowerShell 5.1; keep this file ASCII.
 param(
   [Parameter(Mandatory = $true)][int]$TargetPid,
-  [string]$Text = '/exit',
   [int]$EnterDelayMs = 600
 )
 
@@ -70,4 +69,4 @@ public static class AutosplitConsole {
 }
 '@
 
-exit [AutosplitConsole]::Send([uint32]$TargetPid, $Text, $EnterDelayMs)
+exit [AutosplitConsole]::Send([uint32]$TargetPid, '/exit', $EnterDelayMs)

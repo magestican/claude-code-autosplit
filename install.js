@@ -62,16 +62,12 @@ function wireHooks() {
     s.hooks[ev] = (s.hooks[ev] || []).map((g) => ({ ...g, hooks: (g.hooks || []).filter((h) => !isOurHook(h)) })).filter((g) => g.hooks.length);
     if (!s.hooks[ev].length) delete s.hooks[ev];
   }
-  let added = [];
+  const allowed = SESSION_TOOLS.filter((t) => ((s.permissions || {}).allow || []).includes(t));
   // Opt-in (config approveContinuation): the continuation of an app session is a create_session call, and closing its
-  // parent an archive_session call. Without these each split waits at an approval card. Rules that are there stay as
-  // they are; uninstall leaves them (they are the user's).
+  // parent an archive_session call. The hook answers for those exact calls only. No permissions.allow rule is written: a
+  // rule would also approve any other session the model starts. Rules that are there stay (they are the user's).
   const approve = !uninstall && !!L.config().approveContinuation;
   if (approve) {
-    s.permissions = s.permissions || {};
-    const allow = Array.isArray(s.permissions.allow) ? s.permissions.allow : [];
-    added = SESSION_TOOLS.filter((t) => !allow.includes(t));
-    s.permissions.allow = [...allow, ...added];
     (s.hooks.PermissionRequest = s.hooks.PermissionRequest || []).push({ matcher: `mcp__claude-code-remote__(${SESSION_TOOLS.map((t) => t.split('__').pop()).join('|')})`, hooks: [{ type: 'command', command: PERMISSION_CMD, timeout: 10 }] });
   }
   if (!uninstall) {
@@ -93,8 +89,8 @@ function wireHooks() {
   JSON.parse(txt);
   fs.writeFileSync(SETTINGS, txt);
   say(`3/5 hooks ${uninstall ? 'removed from' : 'wired into'} ${SETTINGS} (backup ${backup})`);
-  if (approve) say(`    PermissionRequest entry for create_session / archive_session wired; ${added.length ? `allow rule${added.length === 1 ? '' : 's'} added: ${added.join(', ')}` : 'both allow rules were already there'}`);
-  else if (uninstall) say(`    the allow rules ${SESSION_TOOLS.join(' and ')} are left in permissions.allow: remove them by hand if you want the approval cards back`);
+  if (approve) say(`    PermissionRequest entry for create_session / archive_session wired: it answers for autosplit's own calls only`);
+  if (allowed.length) say(`    permissions.allow holds ${allowed.join(' and ')}, which approves every such call, not only autosplit's. Versions before 1.3.0 added it. Remove it by hand if you did not choose it`);
 }
 
 function scheduledTask(cfg) {

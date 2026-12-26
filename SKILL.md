@@ -57,9 +57,8 @@ Keep `hardTokens` below the point where Claude Code compacts (about 160K on a 20
 - In a session that starts with `[autosplit] Automatic continuation`: do the task, never ask the
   user anything (use `blocked_on_user`), always write the handoff before ending.
 - A chain continues while work remains: any item left in `next` means status "continue"; "done" or
-  "blocked" with items in `next` is refused by the hook. A job Claude Code stopped for low memory goes
-  back in `next` (this continuation is the ask); a task parked "only when the owner says" is done now
-  unless it is destructive or spends money (then it goes in `blocked_on_user`, out of `next`).
+  "blocked" with items in `next` is refused by the hook. A task parked "only when the
+  owner says" is not done: it goes in `blocked_on_user`, out of `next`.
 - A chain `blocked` with "Trust <folder>": the user opens `claude` in that folder once and accepts
   the trust prompt, then `autosplit.js retry <chain>`. Do not accept trust on their behalf.
 - Change behaviour through config.json, not code. After a code change: `node --test test/autosplit.test.js`

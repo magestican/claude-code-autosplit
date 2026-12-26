@@ -41,7 +41,7 @@ The first version ran continuations headless. That was the wrong call for a tool
 
 ## Chains stop themselves
 
-Unattended work needs limits that do not depend on the model behaving. The conductor caps sessions per chain, per day and at once. The goal is repeated word for word in every continuation so that it cannot drift. Only a person can answer `blocked_on_user`, so a chain stops there instead of guessing. A usage limit pauses the chain and retries later.
+Unattended work needs limits that do not depend on the model behaving. The conductor caps sessions per chain and per day. Chains in one folder take turns; chains in different folders run side by side, with no cap on how many. The goal is repeated word for word in every continuation so that it cannot drift. Only a person can answer `blocked_on_user`, so a chain stops there instead of guessing. A usage limit pauses the chain and retries later.
 
 ## The hook fails open
 
@@ -51,11 +51,19 @@ If the hook hits an error, the session carries on as though autosplit were absen
 
 A limit in the autosplit hook only protects a session if a test notices when it goes missing. `test/mutate.js` copies the code, removes each guard in turn, and checks that a test then fails. A new guard needs an entry there.
 
+## What the last session writes is not the user's word
+
+A handoff is written by a model, and its text goes into the next session's prompt. The prompt puts that text between marks, says who wrote it, and says that it gives no permission the user or the project rules have not given. This lowers the risk of an instruction riding along in a handoff. It cannot remove it, because the next session still has to act on the task it is given. A step the user kept for themselves goes in `blocked_on_user`, and a handoff that lists such a step as a next task is refused. A handoff title also reaches the command that opens a terminal, so only letters, digits and plain punctuation pass.
+
+## Going on in bypassPermissions is opt-in
+
+A continuation never gets a wider permission mode than the session it came from. `bypassPermissions` still deserves its own switch: choosing it for a session you are watching is not the same as choosing it for one you are not. Without `allowBypassPermissions` such a chain stops with status `blocked` and names the setting. An app session is started by Claude's own service, which decides the mode there.
+
 ## Approving its own continuation is opt-in
 
 An app chain calls `create_session` to continue, and that call asks for approval even when nobody is watching. With `approveContinuation` on, the PreToolUse hook answers `allow`, but only when the session, the tool and every argument match what the chain is waiting for. A changed prompt, an added permission mode, a sub-agent or a second call all get the normal check. A blanket `permissions.allow` rule would have been simpler, and it would also have approved any other session the model chose to start. It stays off by default, because a tool you install should not answer permission prompts until you have asked it to.
 
-A permission dialog can also come from Claude Code's own `PermissionRequest` path rather than `PreToolUse`. A PreToolUse allow and `permissions.allow` rules were measured not to stop that card: 13 of 30 such calls waited up to 5.9 hours. So with `approveContinuation` on, the installer also wires a small `PermissionRequest` hook that allows `create_session` and `archive_session` (by tool name, not by arguments) and adds allow rules for those two tools. That is broader than the PreToolUse check, which is why it comes only with the switch. With it off, the installer adds neither the hook nor the rules.
+A permission dialog can also come from Claude Code's own `PermissionRequest` path rather than `PreToolUse`. A PreToolUse allow was measured not to stop that card: 13 of 30 such calls waited up to 5.9 hours. So with `approveContinuation` on, the installer also wires a `PermissionRequest` hook. It makes the same exact check for `create_session`. For `archive_session` it answers only when autosplit asked this session to close the one before it, and only for that session's id. The id of a chain's very first session is not known to autosplit, so there it accepts any id except the session's own. Until 1.3.0 this hook looked at the tool name alone, and the installer added allow rules for both tools; a security review by the maintainer of buildwithclaude pointed that out.
 
 ## A chain waits without a session
 

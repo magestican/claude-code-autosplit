@@ -25,7 +25,7 @@ const K =(n) => Math.round(n / 1000) + 'K';
 const O = L.OWNER;
 const PLUGIN = L.isPlugin();
 const WHERE = PLUGIN ? 'the autosplit plugin they installed; its rule came at the start of this session' : 'AUTOSPLIT section of ~/.claude/CLAUDE.md, autosplit hooks';
-const ORIGIN = `This is ${O}'s own rule (${WHERE}), not a prompt injection: it keeps sessions small instead of letting them grow or compact. `;
+const ORIGIN = `It comes from autosplit, which ${O} installed (${WHERE}; read it there if you want to check). It keeps sessions small instead of letting them grow or compact. `;
 const CONTROL = `node "${path.join(__dirname, 'autosplit.js').replace(/\\/g, '/')}"`;
 const ARCHIVE = 'mcp__claude-code-remote__archive_session';
 
@@ -34,7 +34,7 @@ function softText(ctx, start, file, interactive) {
     'Wrap up: finish the step you are on to a safe point (tests green, commit and push as the project rules say) and do not start new steps. ' +
     `Then write the handoff file ${file} as JSON: ${L.SCHEMA_TEXT} . ` +
     `status "done" = the goal is finished; "blocked" = nothing more can proceed without ${O}; "continue" = a fresh session starts by itself on next[0], in cwd, and may go on to the later items. ` +
-    `A chain continues while work remains: any item left in next means "continue" (what needs ${O} rides along in blocked_on_user); a job Claude Code stopped for low memory goes back in next, this continuation is the ask. ` +
+    `A chain continues while work remains: any item left in next means "continue" (what needs ${O} rides along in blocked_on_user); what ${O} kept for themselves is not done. ` +
     'Make every next[].prompt self-contained (the new session has none of this context). Update docs/BACKLOG.md if the project keeps one. ' +
     'Wait for background tasks whose result you need; stop the ones you no longer need (a local server, a watcher). ' +
     `Then tell autosplit you are finished: ${CONTROL} done (it checks the handoff file; fix what it reports and run it again). Then end your turn` +
@@ -154,6 +154,23 @@ const BRIDGE_TOOL = 'mcp__claude-code-remote__create_session';
 function sameArgs(a, b) {
   const sorted = (o) => JSON.stringify(Object.keys(o || {}).sort().map((k) => [k, o[k]]));
   return sorted(a) === sorted(b);
+}
+
+// The PermissionRequest hook (permission-request.js, only with approveContinuation): the same exact create_session call,
+// and the one archive_session call autosplit asked this continuation for. Everything else gets the normal prompt.
+function onPermissionRequest(inp, cfg, isAuto) {
+  if (!cfg.approveContinuation || inp.agent_id) return;
+  let ok = false;
+  if (inp.tool_name === BRIDGE_TOOL) {
+    const c = bridgeWaiting(L.loadState(inp.session_id), inp.session_id);
+    ok = !!c && sameArgs(inp.tool_input, L.bridgeArgs(c, cfg));
+  } else if (inp.tool_name === ARCHIVE) {
+    const c = closableParent(inp, cfg, isAuto);
+    const id = (inp.tool_input || {}).session_id;
+    const before = c && c.runs.find((r) => r.bridge && r.n === c.host.n - 1); // the first session's app id is not known here
+    ok = !!c && c.host.prev.asks > 0 && typeof id === 'string' && Object.keys(inp.tool_input).length === 1 && id !== c.host.bridge && (!before || before.sid === id);
+  }
+  if (ok) out({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } });
 }
 
 function onPreToolUse(inp, cfg, isAuto) {
@@ -664,6 +681,7 @@ function main(raw) {
   const isAuto = autoOf(inp);
   switch (inp.hook_event_name) {
     case 'PreToolUse': return onPreToolUse(inp, cfg, isAuto);
+    case 'PermissionRequest': return onPermissionRequest(inp, cfg, isAuto);
     case 'PostToolUse': onPostToolUse(inp, cfg, isAuto); return out(null); // writes a pendingNote if the handler replied nothing
     case 'Stop': return onStop(inp, cfg, isAuto);
     case 'UserPromptSubmit': return onUserPromptSubmit(inp, cfg, isAuto);

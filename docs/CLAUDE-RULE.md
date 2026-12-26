@@ -17,9 +17,8 @@ continues in a fresh session by itself (global hooks; `{{DIR}}`).
 - Handoff: `status` "continue" (a fresh session starts by itself on `next[0]`), "done" (goal
   finished) or "blocked" (only {{OWNER}} can unblock). `goal` = {{OWNER}}'s request in their words.
   **A chain continues while work remains ({{OWNER}}):** any item left in `next` means
-  "continue"; "done" and "blocked" are refused while `next` has items. A job Claude Code stopped for
-  low memory goes back in `next` (this continuation is the ask), and a task that says "only when
-  {{OWNER}} says" is done now unless it is destructive or spends money (then `blocked_on_user`).
+  "continue"; "done" and "blocked" are refused while `next` has items. A task that says
+  "only when {{OWNER}} says", or a step that needs {{OWNER}}'s yes, is not done: it goes in `blocked_on_user`.
   `cwd` = the project folder to open. Every `next[].prompt` is self-contained: files to read,
   first test, decisions already made with {{OWNER}}'s quotes. The new session has none of your context.
 - **Never sit and wait in a session.** When `next[0]` can only start after a queued job ends or after a

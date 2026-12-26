@@ -396,7 +396,7 @@ test('EX6 on Windows the default exit command types /exit into the console of th
   const script = cmd[cmd.indexOf('-File') + 1];
   assert.ok(fs.existsSync(script), script);
   const src = fs.readFileSync(script, 'utf8');
-  assert.match(src, /\[string\]\$Text = '\/exit'/);
+  assert.match(src, /::Send\(\[uint32\]\$TargetPid, '\/exit', /); assert.doesNotMatch(src, /\$Text/, 'no caller can have it type anything else');
   assert.ok(!/[^\x00-\x7f]/.test(src), 'PowerShell 5.1 reads UTF-8 as ANSI: the script stays ASCII');
   assert.strictEqual(C.exitCommand({ exitCommand: null }, 'linux'), null, 'elsewhere SIGTERM already lets Claude Code shut down');
   assert.deepStrictEqual(C.exitCommand({ exitCommand: ['x', 'y'] }, 'linux'), ['x', 'y']);

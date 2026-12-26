@@ -67,6 +67,7 @@ const DEFAULTS = {
   taskName: 'Claude Autosplit Conductor',
   ownerName: 'the user', // named in the notes and prompts (e.g. a first name)
   remoteControl: false, // true: continuations run with --remote-control (listed in the Claude app / phone)
+  allowBypassPermissions: false, // true: a chain from a bypassPermissions session goes on in that mode, unattended; false: it stops and says so
   approveContinuation: false, // true: the hook approves autosplit's own create_session call, exact arguments only
   // Where a continuation opens when no `autosplit run` wrapper owns the session (README "Terminals"):
   // 'auto' = the terminal the session was started in (detected by the hook), else the OS default.
@@ -264,7 +265,7 @@ function handoffPath(sessionId) {
 
 // blocked_on_user: what only the owner can unblock.
 const SCHEMA_TEXT = `{"status":"continue|done|blocked","goal":"${OWNER}'s request in their own words","cwd":"absolute project folder for the next session","summary":"what this session did, with commit ids","next":[{"title":"short","prompt":"self-contained instructions: files to read, first test, decisions already made (quote ${OWNER})","done_when":"checkable condition"}],"blocked_on_user":["only things that truly need ${OWNER}"]}` +
-  ` (a chain continues while work remains: any item in next means status "continue"; "done" and "blocked" only when next is empty; a job Claude Code stopped for low memory goes back in next, this continuation is the ask.` +
+  ` (a chain continues while work remains: any item in next means status "continue"; "done" and "blocked" only when next is empty; what ${OWNER} kept for themselves, or must say yes to first, goes in blocked_on_user and is not done.` +
   ` When next[0] can only start after a queued or running queued job ends, or after a clock time, say so in next[0] and the next session starts by itself then, instead of a session that only waits:` +
   ` "wait_for":{"job":"<exact job name>"} and/or "not_before":"<ISO time, e.g. 2026-11-10T23:29:00Z>".` +
   ` An item that can be done before such a wait ends and does not build on the items before it says "independent":true: a session does it meanwhile)`;
@@ -273,6 +274,7 @@ const blockedOf = (h) => [...(h.blocked_on_user || [])];
 // Sessions refused to continue with work still in next. Measured over 660 handoffs:
 // 60 of 68 "blocked" still had next[] items; 26 were justified by Claude Code's low-memory stop of a background job, whose
 // note ("start it again only when asked") sessions read as needing the owner. Both regexes were calibrated on those files:
+// Both now send the item to blocked_on_user: a chain never does what the owner kept for themselves.
 // REAPED matches the justification (the stop plus "only when asked" / "unasked" / "needs the owner's word"), not every mention of
 // memory (30 continue handoffs give sound memory advice and must pass); WAITS matches a next item parked on the owner's word.
 const REAPED = new RegExp(
@@ -286,7 +288,6 @@ const WAITS = new RegExp(`\\b(?:only|once|when|until|if)\\s+(?:and\\s+(?:when|if
   `|\\bon\\s+(?:${OWNER}'s|his|her|their|the owner's)\\s+(?:word|say-so|go)\\b` +
   `|\\bonce\\s+(?:a\\s+)?restart\\s+is\\s+given` +
   `|\\bonly\\s+(?:if|when|once)\\s+${OWNER}\\b`, 'i');
-const ASK_LINE = `Claude Code's low-memory stop of a background job is not ${OWNER}'s decision: this continuation is the ask (${OWNER}'s standing rule). Put the job back as a next item with its exact command, status "continue"`;
 
 function validateHandoff(h) {
   const e = [];
@@ -315,11 +316,9 @@ function validateHandoff(h) {
     if (n.wait_for !== undefined && !(n.wait_for && typeof n.wait_for === 'object' && typeof n.wait_for.job === 'string' && n.wait_for.job.trim())) e.push(`next[${i}].wait_for must be {"job":"<exact job name>"}`);
     if (n.independent !== undefined && typeof n.independent !== 'boolean') e.push(`next[${i}].independent must be true or false`);
     const head =`${String(n.title || '')} ${String(n.prompt || '').slice(0, 200)}`;
-    if (REAPED.test(`${n.title} ${n.prompt}`)) e.push(`next[${i}]: ${ASK_LINE}`);
-    else if (WAITS.test(head)) e.push(`next[${i}] waits on ${OWNER}: a continuation never waits. Do it (this continuation is ${OWNER}'s standing word), or if only ${OWNER} can decide it, move it to blocked_on_user and out of next`);
+    if (REAPED.test(head) || WAITS.test(head)) e.push(`next[${i}] waits on ${OWNER}, and a continuation cannot get that answer: move it to blocked_on_user and out of next. Do not do it unasked`);
   });
   if (h.blocked_on_user !== undefined && !Array.isArray(h.blocked_on_user)) e.push('blocked_on_user must be an array');
-  if (Array.isArray(h.blocked_on_user)) h.blocked_on_user.forEach((s, i) => { if (typeof s === 'string' && REAPED.test(s)) e.push(`blocked_on_user[${i}]: ${ASK_LINE}`); });
   if (JSON.stringify(h).length > 60000) e.push('handoff is over 60 KB: put detail in docs/BACKLOG.md and reference it');
   return e;
 }

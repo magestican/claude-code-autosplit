@@ -48,21 +48,24 @@ function choose(cfg, detected) {
 }
 
 const sq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`; // POSIX shell quoting
+const wtq = (s) => String(s).replace(/;/g, '\\;'); // Windows Terminal reads a bare ; as the next command
 const asq = (s) => String(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"'); // AppleScript string body
 
 // argv: the command to run (absolute paths). Returns [file, args, spawnOptions].
 function plan(kind, argv, o) {
-  const title = String(o.title || 'autosplit').replace(/[\r\n"&|<>^%]/g, ' ').slice(0, 100);
+  // The title comes from a handoff, which a model wrote. Only plain characters pass: `;` starts a new command in Windows
+  // Terminal, tmux runs `#(...)`, and a custom command may be a shell line (test T2).
+  const title = String(o.title || 'autosplit').replace(/[^\p{L}\p{N} .,:()_/+-]/gu, ' ').slice(0, 100);
   const shellLine = `cd ${sq(o.cwd)} && ${argv.map(sq).join(' ')}`;
   switch (kind) {
     case 'console': {
       const line = `/d /s /c "start "${title}" ${argv.map((a) => `"${a}"`).join(' ')}"`;
       return ['cmd.exe', [line], { windowsVerbatimArguments: true }];
     }
-    case 'wt': return ['wt.exe', ['-w', '0', 'new-tab', '--title', title, '-d', o.cwd, ...argv], {}];
+    case 'wt': return ['wt.exe', ['-w', '0', 'new-tab', '--title', title, '-d', wtq(o.cwd), ...argv.map(wtq)], {}];
     case 'terminal-app': return ['osascript', ['-e', `tell application "Terminal" to do script "${asq(shellLine)}"`, '-e', 'tell application "Terminal" to activate'], {}];
     case 'iterm': return ['osascript', ['-e', `tell application "iTerm" to create window with default profile command "${asq(`sh -c ${sq(shellLine)}`)}"`], {}];
-    case 'tmux': return ['tmux', ['new-window', '-n', title.slice(0, 40), '-c', o.cwd, argv.map(sq).join(' ')], {}];
+    case 'tmux': return ['tmux', ['new-window', '-n', title.slice(0, 40), '-c', String(o.cwd).replace(/#/g, '##'), argv.map(sq).join(' ')], {}];
     case 'gnome-terminal': return ['gnome-terminal', ['--title', title, '--working-directory', o.cwd, '--', ...argv], {}];
     case 'konsole': return ['konsole', ['--workdir', o.cwd, '-p', `tabtitle=${title}`, '-e', ...argv], {}];
     case 'kitty': return ['kitty', ['--title', title, '--directory', o.cwd, ...argv], {}];
@@ -72,6 +75,8 @@ function plan(kind, argv, o) {
     case 'custom': {
       const fill = (s) => String(s).replace(/\{title\}/g, title).replace(/\{cwd\}/g, o.cwd).replace(/\{command\}/g, argv.map(sq).join(' '));
       const t = o.terminalCommand;
+      // As an argument of its own {cwd} is safe; inside a longer text a shell may read it, and the folder name is not ours.
+      if (t.some((p) => p !== '{cwd}' && String(p).includes('{cwd}')) && /[$`"';|&<>\r\n]/.test(o.cwd)) throw new Error(`the folder name has characters a shell would read: ${o.cwd}. Give {cwd} an entry of its own in terminalCommand`);
       const out = [];
       for (const part of t) { if (part === '{argv}') out.push(...argv); else out.push(fill(part)); }
       return [out[0], out.slice(1), {}];
