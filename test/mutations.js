@@ -373,5 +373,7 @@ const M = [
   ['autosplit.js', 'for (const n of Object.keys(cfg.models || {})) {', 'for (const n of []) {', 'MS8 '],
   ['lib.js', "if (typeof e.migrate === 'boolean') own.migrate = e.migrate;", '', 'MS9 '],
   ['conductor.js', 'if (asked && asked.has(key)) return asked.get(key);', '', 'NS3 '],
+  ['conductor.js', '(r.spawnedAt || r.startedAt)', '(r.startedAt)', 'SB1 '],
+  ['conductor.js', "String(pid)], { stdio: 'ignore', timeout: cfg.exitCommandSeconds * 1000,", "String(pid)], { stdio: 'ignore', timeout: 30000,", 'EX20 '],
 ];
 module.exports = { M };

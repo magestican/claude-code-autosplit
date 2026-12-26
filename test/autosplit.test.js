@@ -450,7 +450,8 @@ function dump(home) {
   return out.join('\n');
 }
 // Grace 2 s, not 0.3: a fake session's next step is a hook process of its own, and under load that took longer.
-const VIS = { launchMode: 'visible', closeGraceSeconds: 2, remoteControl: true };
+// 600: only a test about the start budget may run out of it
+const VIS = { launchMode: 'visible', closeGraceSeconds: 2, remoteControl: true, startTimeoutSeconds: 600 };
 const calls = (home) => { try { return fs.readFileSync(path.join(home, 'fake-calls.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { return []; } };
 const one = (home, id) => JSON.parse(fs.readFileSync(path.join(home, 'chains', id + '.json'), 'utf8'));
 const H = (cwd, title, status = 'continue') => ({ status, goal: 'changed goal (must be ignored)', cwd, summary: 'did ' + title, next: status === 'continue' ? [{ title, prompt: 'Do ' + title + ' with every detail', done_when: 'x' }] : [] });

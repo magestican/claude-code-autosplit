@@ -86,6 +86,7 @@ const DEFAULTS = {
   // 60: measured over 36 h, sessions that left took p50 6 s, p90 15 s, max 40 s; 20 s killed sessions that were still leaving.
   exitGraceSeconds: 60,
   exitCommand: null,
+  exitCommandSeconds: 120, // the exit command itself may run this long; one PowerShell start can take over 30 s on a loaded machine
   closePreviousAfterSeconds: 60, // app sessions: the continuation archives its finished parent this long after the parent's Stop (time to type into it instead); null = off
 };
 

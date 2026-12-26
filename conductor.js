@@ -423,7 +423,8 @@ function launchInline(chain, cfg, o) {
   // No process: recording a run would leave the chain "running" with nothing behind it (b652, 2026-12-01: 3 h until a
   // reboot). Thrown, the wrapper's loop tries again.
   if (!child.pid) throw new Error('claude did not start');
-  const run = { n: o.n, sid: o.sid, resume: !!o.retry, kind: o.retry ? o.retry.kind : 'task', title: chain.queue[0].title, visible: true, inline: true, name: o.name, retrySaved: o.retry || null, pid: child.pid, startedAt: o.startedAt, head0: o.snap.head, dirty0: o.snap.dirty };
+  const spawnedAt = Date.now(); // startedAt is from before the git snapshot, minutes earlier on a loaded machine (SB1)
+  const run = { n: o.n, sid: o.sid, resume: !!o.retry, kind: o.retry ? o.retry.kind : 'task', title: chain.queue[0].title, visible: true, inline: true, name: o.name, retrySaved: o.retry || null, pid: child.pid, startedAt: o.startedAt, spawnedAt, head0: o.snap.head, dirty0: o.snap.dirty };
   chain.runs.push(run);
   chain.status = 'running';
   chain.retry = null;
@@ -520,7 +521,7 @@ function exitRun(pid, cfg) {
   const cmd = exitCommand(cfg);
   if (!pid || !cmd || cfg.exitGraceSeconds == null) return false;
   let r;
-  try { r = spawnSync(cmd[0], [...cmd.slice(1), String(pid)], { stdio: 'ignore', timeout: 30000, windowsHide: true }); } catch { return false; }
+  try { r = spawnSync(cmd[0], [...cmd.slice(1), String(pid)], { stdio: 'ignore', timeout: cfg.exitCommandSeconds * 1000, windowsHide: true }); } catch { return false; }
   if (r.error || r.status !== 0) return false;
   const until = Date.now() + cfg.exitGraceSeconds * 1000;
   while (Date.now() < until) {
@@ -678,15 +679,16 @@ function watchVisible(c, r, cfg) {
   const st = L.loadState(r.sid);
   const prompts = (st.prompts || []).filter((t) => t >= r.startedAt);
   const budget = startBudget(c, cfg);
+  const up = Date.now() - (r.spawnedAt || r.startedAt); // its own time only, not what came before its process
   if (!prompts.length) answerPermDialog(c, r);
   // Up and listed in the app, so past every startup dialog: only slow. Two such starts got their prompt after 202 and
   // 233 s. Closing one leaves a dead entry in the app beside its second try, so it gets three times as long.
-  const listed = !prompts.length && Date.now() - r.startedAt >= budget * 1000 && inApp(c, r);
-  if (listed && Date.now() - r.startedAt < budget * 3000) {
+  const listed = !prompts.length && up >= budget * 1000 && inApp(c, r);
+  if (listed && up < budget * 3000) {
     if (!r.slowStart) { r.slowStart = Date.now(); L.saveChain(c); L.log('conductor', `run ${c.id}#${r.n}: no prompt after ${budget} s, but it is up in the app: waits until ${budget * 3} s`); }
     return;
   }
-  if (!prompts.length && Date.now() - r.startedAt >= budget * 1000) {
+  if (!prompts.length && up >= budget * 1000) {
     // The prompt never arrived: claude is held at a startup dialog nobody answers (folder trust,
     // login), or a loaded machine is slow. Close it; finalize re-queues it visibly after a backoff
     // with a doubled budget, up to maxNoStarts tries, then fails the chain.

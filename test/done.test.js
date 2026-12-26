@@ -292,8 +292,10 @@ function exitFixture(home, mode, cfg = {}) {
   // the real command types "/exit" into the session's console; this one ends (or fails to end) the pid it is given
   fs.writeFileSync(fake, `const fs=require('fs');const [marker,mode,pid]=process.argv.slice(2);fs.appendFileSync(marker,pid+'\\n');` +
     `if(mode==='fail')process.exit(2);if(mode==='ok'){try{process.kill(Number(pid))}catch{}}`);
-  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ quietSeconds: 0, launchMode: 'headless', closeGraceSeconds: 0, remoteControl: true, exitGraceSeconds: 2, exitCommand: [process.execPath, fake, marker, mode], ...cfg }));
-  const victim = spawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)'], { stdio: 'ignore' });
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ quietSeconds: 0, launchMode: 'headless', closeGraceSeconds: 0, remoteControl: true, exitGraceSeconds: 2, exitCommandSeconds: 600, exitCommand: [process.execPath, fake, marker, mode], ...cfg }));
+  // it outlives the slowest watch() of a loaded machine, which can take minutes
+  const victim = spawn(process.execPath, ['-e', 'setTimeout(()=>{},900000)'], { stdio: 'ignore' });
+  process.on('exit', () => { try { victim.kill(); } catch {} });
   const now = Date.now();
   const t = path.join(home, `t-${mode}.jsonl`); fs.writeFileSync(t, '');
   const old = (now - 5000) / 1000; fs.utimesSync(t, old, old);
@@ -313,6 +315,14 @@ test('EX1 a continuation whose handoff continues is ended with the exit command,
   assert.ok(r.closedAt);
   assert.deepStrictEqual(f.asked(), [String(f.victim.pid)], 'asked once, for exactly the recorded pid');
   assert.ok(r.exitedAt, 'recorded: it ended by itself');
+  assert.ok(gone(f.victim.pid));
+});
+test('EX20 the exit command gets exitCommandSeconds to run, 120 by default', () => {
+  assert.strictEqual(require('../lib').DEFAULTS.exitCommandSeconds, 120);
+  const home = mkHome(); const f = exitFixture(home, 'ok', { exitCommandSeconds: 0.001 });
+  f.give(handoff(home));
+  const r = watch(home, f.st, f.run);
+  assert.ok(r.closedAt && !r.exitedAt, 'cut off by its own limit, so closed the old way');
   assert.ok(gone(f.victim.pid));
 });
 test('EX2 a session that does not leave within exitGraceSeconds, or whose exit command fails, is closed the old way', () => {

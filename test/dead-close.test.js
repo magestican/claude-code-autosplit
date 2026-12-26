@@ -124,3 +124,15 @@ test('DD4d nothing is ever typed into a start that is not listed: Enter would an
   assert.ok(!alive(s.p.pid));
   assert.strictEqual(s.asked(), '');
 });
+// SB1 (2026-12-26, a red V3): the budget ran from before the folder's git snapshot and the start of claude itself. On a loaded
+// machine that work took minutes, so 48 of 145 sessions closed for "no prompt" had less than 90 % of their time, some 1-2 s.
+test('SB1 the time a session gets for its first prompt starts when its process does', (t) => {
+  const s = setup(t, open(0, { run: { endedAt: 1 } }));
+  s.js(`const now = Date.now; const o = { n: 2, sid: 'S2', startedAt: now() - 200000, snap: {}, name: 'x', cmd: process.execPath, args: ['-e', 'setTimeout(() => {}, 600000)'] };
+    const { child, run } = C.launchInline(c, cfg, o); const seen = {};
+    C.watchVisible(c, run, cfg); seen.early = !!run.closedAt;
+    Date.now = () => now() + 130000; C.watchVisible(c, run, cfg); seen.late = !!run.closedAt;
+    try { process.kill(child.pid); } catch {}
+    require('fs').writeFileSync(process.env.AUTOSPLIT_HOME + '/asked', JSON.stringify(seen)); process.exit(0)`);
+  assert.deepStrictEqual(JSON.parse(s.asked()), { early: false, late: true }, s.log());
+});
