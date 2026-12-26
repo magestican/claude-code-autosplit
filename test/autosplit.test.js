@@ -1172,6 +1172,32 @@ test('V3 visible without a handoff: closed after the Stop hook gives up, resumed
   assert.strictEqual(c.runs[0].outcome, 'nohandoff');
   assert.strictEqual(c.status, 'done');
 });
+// Claude Code stops the prompt hook after 10 s and goes on working. A session whose prompt was lost that way was closed as one that never started.
+test('V3b the prompt hook was stopped before it saved anything: the session works on and is not taken for one that never started', async () => {
+  const home = mkHome(VIS); const repo = gitRepo(home); const id = seedChain(home, repo);
+  await conduct(home, [{ promptHookHangs: 500, handoff: H(repo, '', 'done') }]);
+  const c = one(home, id);
+  assert.match(fs.readFileSync(path.join(home, 'fake-hook-failures.log'), 'utf8'), /UserPromptSubmit: .*ETIMEDOUT/, 'the hook really was stopped');
+  assert.strictEqual(calls(home).length, 1); assert.strictEqual(c.noStarts || 0, 0);
+  assert.strictEqual(c.status, 'done', dump(home));
+  const st = JSON.parse(fs.readFileSync(path.join(home, 'state', c.runs[0].sid + '.json'), 'utf8'));
+  assert.deepStrictEqual(st.prompts, [c.runs[0].startedAt], 'the Stop hook put the start on file');
+});
+test('PV1 any hook of a run proves that it started, once, and is not taken for the owner typing', () => {
+  const stateOf = (home) => JSON.parse(fs.readFileSync(path.join(home, 'state', 'S1.json'), 'utf8'));
+  for (const ev of ['PreToolUse', 'PostToolUse', 'Stop']) {
+    const home = mkHome(); const t = mkTranscript(home, [60000]); ownRun(home, 'c1', 'S1');
+    const since = Date.now() - 1000; const env = { AUTOSPLIT_CHAIN: 'c1', AUTOSPLIT_RUN_STARTED: String(since) };
+    const send = (e, x = {}) => hook(home, { hook_event_name: e, session_id: 'S1', transcript_path: t, cwd: home, permission_mode: 'auto', tool_name: 'Read', tool_input: {}, ...x }, env);
+    send(ev); send(ev);
+    assert.deepStrictEqual(stateOf(home).prompts, [since], ev);
+    send('UserPromptSubmit', { prompt: 'typed by the owner' }); send(ev);
+    assert.strictEqual(stateOf(home).prompts.length, 2, 'a prompt after that is the owner');
+  }
+  const home = mkHome(); const t = mkTranscript(home, [60000]);
+  post(home, t);
+  assert.strictEqual(stateOf(home).prompts, undefined, "the owner's own session is not a run");
+});
 test('V4 visible usage limit: the idle window is closed and the same session waits for the reset', async () => {
   const home = mkHome(VIS); const repo = gitRepo(home); const id = seedChain(home, repo);
   await conduct(home, [{ apiError: "You've hit your limit · resets 5pm" }], 120000, () => one(home, id).runs[0].outcome);

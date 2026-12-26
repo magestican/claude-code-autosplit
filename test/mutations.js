@@ -389,6 +389,9 @@ const M = [
   ['autosplit.js', 'for (const n of Object.keys(cfg.models || {})) {', 'for (const n of []) {', 'MS8 '],
   ['lib.js', "if (typeof e.migrate === 'boolean') own.migrate = e.migrate;", '', 'MS9 '],
   ['conductor.js', 'if (asked && asked.has(key)) return asked.get(key);', '', 'NS3 '],
+  ['hook.js', '  noteStarted(inp, isAuto);', '', 'V3b '],
+  ['hook.js', 'some((t) => t >= isAuto.since)) return;', 'length > 99) return;', 'PV1 '],
+  ['hook.js', "isAuto.since].slice(-20);", 'Date.now()].slice(-20);', 'PV1 '],
   ['conductor.js', '(r.spawnedAt || r.startedAt)', '(r.startedAt)', 'SB1 '],
   ['conductor.js', "String(pid)], { stdio: 'ignore', timeout: cfg.exitCommandSeconds * 1000,", "String(pid)], { stdio: 'ignore', timeout: 30000,", 'EX20 '],
 ];

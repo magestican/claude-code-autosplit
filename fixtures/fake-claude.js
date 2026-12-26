@@ -11,6 +11,7 @@
 //         metaEveryMs?: number (visible: after its turns, a line with no timestamp is appended to the transcript this
 //         often for 180 s (longer than a test may take), as Remote Control and the cost meter do to an idle session),
 //         notBeforeInMs?: number (the handoff's next[0].not_before is now + this, at the moment it is written),
+//         promptHookHangs?: number (visible: the first UserPromptSubmit hook hangs and is stopped after this many ms),
 //         noStart?: true (visible: stuck at a startup dialog, no hook ever runs),
 //         arm?: true (the owner's own session crossed the size limit, so its Stop hook takes the handoff) }
 'use strict';
@@ -68,8 +69,12 @@ if (!visible) {
   fs.mkdirSync(path.dirname(transcript), { recursive: true });
   const line = (o) => fs.appendFileSync(transcript, JSON.stringify(o) + '\n');
   let metaN = 0; const k2 = () => ['cost-state', 'bridge-session', 'session-owner', 'mode'][metaN++ % 4];
+  let hung = false;
   const hook = (ev) => {
-    const r = spawnSync(process.execPath, [path.join(__dirname, '..', 'hook.js')], { input: JSON.stringify({ session_id: sid, transcript_path: transcript, cwd: process.cwd(), permission_mode: 'auto', ...ev }), env: { ...process.env, AUTOSPLIT_NO_CONDUCTOR: '1' }, encoding: 'utf8' });
+    const hangs = step.promptHookHangs && ev.hook_event_name === 'UserPromptSubmit' && !hung; if (hangs) hung = true;
+    // Claude Code stops a hook after its time limit (10 s in settings.json) and goes on. 60 s here: a loaded machine takes up to
+    // 45 s to start node. With no limit, one hook that never came back held the session, and its test, for good (2026-12-27).
+    const r = spawnSync(process.execPath, hangs ? ['-e', 'setInterval(() => {}, 1000)'] : [path.join(__dirname, '..', 'hook.js')], { timeout: hangs ? step.promptHookHangs : 60000, killSignal: 'SIGKILL', input: JSON.stringify({ session_id: sid, transcript_path: transcript, cwd: process.cwd(), permission_mode: 'auto', ...ev }), env: { ...process.env, AUTOSPLIT_NO_CONDUCTOR: '1' }, encoding: 'utf8' });
     // A hook that could not run is written down, so a test's dump shows it.
     if (r.error || r.status) fs.appendFileSync(path.join(home, 'fake-hook-failures.log'), `${new Date().toISOString()} ${ev.hook_event_name}: ${r.error || `exit ${r.status}`} ${String(r.stderr || '').slice(0, 500)}\n`);
     return r.stdout ? JSON.parse(r.stdout) : null;

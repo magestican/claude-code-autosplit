@@ -671,6 +671,20 @@ function autoOf(inp) {
   return a ? { kind: 'bridge', since: a.startedAt, chain: a.chain, n: a.n } : null;
 }
 
+// The conductor closes a run that has no prompt on file as one that never started. That record had one writer, the
+// UserPromptSubmit hook, which Claude Code stops after 10 s: on a loaded machine the prompt can be lost, and a session at work
+// was then closed. A tool call or a Stop comes only after the prompt, so it proves the start too. It is
+// recorded with the run's own start time, so it never looks like the owner typing.
+function noteStarted(inp, isAuto) {
+  if (!isAuto || isAuto.kind !== 'conductor' || !isAuto.since || !['PreToolUse', 'PostToolUse', 'Stop'].includes(inp.hook_event_name)) return;
+  const st = L.loadState(inp.session_id);
+  if ((st.prompts || []).some((t) => t >= isAuto.since)) return;
+  st.prompts = [...(st.prompts || []), isAuto.since].slice(-20);
+  if (inp.transcript_path && !inp.agent_id) st.transcript = inp.transcript_path;
+  L.saveState(inp.session_id, st);
+  L.log('hook', `${inp.session_id}: its prompt hook left nothing; ${inp.hook_event_name} proves the start`);
+}
+
 function main(raw) {
   if (PLUGIN && L.installerHookWired()) return; // the installed copy does the work
   const cfg = L.config();
@@ -679,6 +693,7 @@ function main(raw) {
   try { inp = JSON.parse(raw); } catch { return; } // not from Claude Code: nothing to do, and not a bug of ours
   if (!inp || !inp.session_id) return;
   const isAuto = autoOf(inp);
+  noteStarted(inp, isAuto);
   switch (inp.hook_event_name) {
     case 'PreToolUse': return onPreToolUse(inp, cfg, isAuto);
     case 'PermissionRequest': return onPermissionRequest(inp, cfg, isAuto);
