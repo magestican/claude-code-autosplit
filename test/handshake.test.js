@@ -171,10 +171,11 @@ const alivePids = (pids) => (p) => pids.includes(p);
 const graceChain = (extra) => { const c = chain({ ...H.offer('A', list, 4), ...extra }); L.saveChain(c); return c; };
 
 test('DS2 the phone grace not yet over: nothing is killed', () => {
-  const c = graceChain({ graceMs: 180000, closingAt: Date.now() });
-  assert.strictEqual(H.graceState(c.handshake, Date.now(), alivePids([2])), 'wait');
-  assert.strictEqual(H.graceState(c.handshake, Date.now() + 179000, alivePids([2])), 'wait');
-  assert.strictEqual(H.graceState(c.handshake, Date.now() + 181000, alivePids([2])), 'due');
+  const t = Date.now(); // one clock reading: on a busy machine saving the chain took over a second
+  const c = graceChain({ graceMs: 180000, closingAt: t });
+  assert.strictEqual(H.graceState(c.handshake, t, alivePids([2])), 'wait');
+  assert.strictEqual(H.graceState(c.handshake, t + 179000, alivePids([2])), 'wait');
+  assert.strictEqual(H.graceState(c.handshake, t + 181000, alivePids([2])), 'due');
 });
 
 test('DS2 the chat archives itself during the grace: not killed, result already gone', async () => {
