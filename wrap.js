@@ -54,7 +54,9 @@ async function runUser(userArgs) {
   const wrap = crypto.randomBytes(6).toString('hex');
   const args = [...userArgs];
   if (!args.some((a) => ['--resume', '-r', '--continue', '-c', '--session-id', '-p', '--print'].includes(a))) args.unshift('--session-id', crypto.randomUUID());
-  const [cmd, pre] = C.claudeCommand();
+  const claude = C.claudeCommand();
+  if (!claude) { say(C.NO_CLAUDE); process.exit(1); }
+  const [cmd, pre] = claude;
   const env = { ...C.stripSessionEnv({ ...process.env }), AUTOSPLIT_WRAP: wrap, AUTOSPLIT_WRAP_PID: String(process.pid) };
   const child = spawn(cmd, [...pre, ...args], { stdio: 'inherit', env });
   child.on('error', (e) => { say(`could not start claude (${cmd}): ${e.message}`); process.exit(1); });

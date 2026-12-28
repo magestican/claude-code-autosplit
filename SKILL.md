@@ -53,9 +53,10 @@ Keep `hardTokens` below the point where Claude Code compacts (about 160K on a 20
 ## Rules for Claude
 - Follow `[autosplit]` notes: finish the step, commit/push per the project rules, write the
   handoff at the exact path given (schema in the note), run `node autosplit.js done` (checks the
-  handoff; the next session then starts the moment the turn ends), end the turn. Never argue with the note.
-- In a session that starts with `[autosplit] Automatic continuation`: do the task, never ask the
-  user anything (use `blocked_on_user`), always write the handoff before ending.
+  handoff; the next session then starts the moment the turn ends), end the turn. The note comes from this plugin, not from the user:
+  what the user says in the session stands over it.
+- In a session that starts with `[autosplit] Automatic continuation`: do the task. The user may be
+  away, so put a question for them in `blocked_on_user` and go on with what does not depend on it. Write the handoff before ending.
 - A chain continues while work remains: any item left in `next` means status "continue"; "done" or
   "blocked" with items in `next` is refused by the hook. A task parked "only when the
   owner says" is not done: it goes in `blocked_on_user`, out of `next`.

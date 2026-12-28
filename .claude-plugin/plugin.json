@@ -1,6 +1,6 @@
 {
   "name": "autosplit",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "description": "Ends a Claude Code session before its context gets expensive or compacts, and continues the remaining work in a fresh session.",
   "author": { "name": "autosplit contributors", "url": "https://github.com/magestican" },
   "homepage": "https://github.com/magestican/claude-code-autosplit",

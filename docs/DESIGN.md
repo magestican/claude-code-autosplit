@@ -57,7 +57,7 @@ A handoff is written by a model, and its text goes into the next session's promp
 
 ## Going on in bypassPermissions is opt-in
 
-A continuation never gets a wider permission mode than the session it came from. `bypassPermissions` still deserves its own switch: choosing it for a session you are watching is not the same as choosing it for one you are not. Without `allowBypassPermissions` such a chain stops with status `blocked` and names the setting. An app session is started by Claude's own service, which decides the mode there.
+A continuation never gets a wider permission mode than the session it came from. `bypassPermissions` still deserves its own switch: choosing it for a session you are watching is not the same as choosing it for one you are not. Without `allowBypassPermissions` such a chain stops with status `blocked` and names the setting. A session in the Claude app gives its own mode to the next one, so the same switch is read before autosplit asks for that next session.
 
 ## Approving its own continuation is opt-in
 
@@ -85,6 +85,7 @@ Waiting for a quiet transcript before starting the next session is safe but slow
 
 ## What is not done
 
-- Folder trust is left to you unless you set `autoTrustFolders`. Without it autosplit will not accept that prompt on your behalf, so a chain in an untrusted repo goes `blocked`.
+- Folder trust is left to you unless you set `autoTrustFolders`. Without it autosplit will not accept that prompt on your behalf, so a chain in an untrusted repo goes `blocked`. A model writes the handoff, and the handoff names the next folder. So `true` covers only the repo the chain began in and its worktrees. Any other folder has to be in the list you write yourself.
+- No text from a handoff goes through `cmd.exe`. Where npm installed `claude` as a `.cmd` file, autosplit reads that file for the program it starts and starts the program itself. If it cannot read one, the chain stops and says so.
 - No study shows whether work done across a split is better or worse than work done in one long session. The simulator only prices tokens.
 - The Linux test suite runs in containers with a fake `claude`, and no real terminal window has been opened there. macOS has not been run at all.

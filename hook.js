@@ -250,7 +250,8 @@ function onStop(inp, cfg, isAuto) {
       const held = c && !L.isBridge(c) ? folderHeld(c, cfg) : '';
       if (L.isBridge(c)) reply = { decision: 'block', reason: bridgeAsk(c, cfg, file, true) };
       else if (c && c.host) msg = `[autosplit] Handoff accepted: this session closes in ~${declared ? cfg.releaseGraceSeconds : cfg.wrapGraceSeconds} s and "${c.queue[0].title}" continues in a fresh session in this terminal (chain ${c.id}).${held} Type anything to keep talking here instead.`;
-      else if (c && !cfg.autoTrustFolders && !require('./conductor').folderTrusted(c.cwd, c.configDir)) msg = `[autosplit] Handoff saved, but chain ${c.id} will NOT start by itself: ${c.cwd} is not trusted for interactive sessions. Open Claude Code there once (claude), accept the prompt, then: ${CONTROL} retry ${c.id}`;
+      else if (c && L.bypassHeld(c.permissionMode, cfg)) msg = `[autosplit] Handoff saved, but chain ${c.id} will NOT start by itself: this session runs with bypassPermissions. To let chains go on unattended in that mode, set "allowBypassPermissions": true in ${L.P.config}, then: ${CONTROL} retry ${c.id}`;
+      else if (c && !require('./conductor').mayAutoTrust(c, cfg) && !require('./conductor').folderTrusted(c.cwd, c.configDir)) msg = `[autosplit] Handoff saved, but chain ${c.id} will NOT start by itself: ${c.cwd} is not trusted for interactive sessions. Open Claude Code there once (claude), accept the prompt, then: ${CONTROL} retry ${c.id}`;
       else if (c) msg = `[autosplit] Handoff accepted: chain ${c.id} will continue "${c.queue[0].title}" automatically in ${c.cwd}.${held} Status: ${CONTROL} status`;
       else msg = `[autosplit] Handoff accepted (status ${r.h.status}); nothing to continue.`;
     }
@@ -295,7 +296,7 @@ function queueRecovery(inp, st, cfg) {
   const cwd = process.env.CLAUDE_PROJECT_DIR || inp.cwd;
   const prompt = `The session before this one passed the split limit while a background job ran, then never came back, so it wrote no handoff. Its transcript: ${inp.transcript_path}. Read only the end of it (it is large): what was being done, what the background job was, and its last message. Check git log and the folder. If the work is finished, or ${O} stopped it, write status "done" and say so. Otherwise carry the work on from where it stopped.`;
   const c = { id: L.newChainId(), createdAt: Date.now(), origin: inp.session_id, originTranscript: inp.transcript_path, runs: [], stuck: 0, fallbacks: 0, errorRetries: 0, limitRetries: 0,
-    status: 'queued', recovery: true, goal, cwd, model: st.model || null, permissionMode: mode, configDir: L.sessionConfigDir(),
+    status: 'queued', recovery: true, goal, cwd, trustFrom: cwd, model: st.model || null, permissionMode: mode, configDir: L.sessionConfigDir(),
     queue: [{ title: 'Carry on after a session that never came back', prompt, done_when: 'The work is carried on, or the handoff says why it is finished.' }],
     summary: 'No handoff: the previous session stopped on a background job and stayed silent.', blocked: [], quietSince: inp.transcript_path,
     terminal: require('./terminals').detect(process.env), host: null };
@@ -319,7 +320,8 @@ function pointerText(r, st, cfg, isAuto, c, closed, reply) {
   if (reply || closed || process.env.CLAUDE_CODE_ENVIRONMENT_KIND !== 'bridge' || st.pointedAt === r.mtime) return null;
   if (r.h.status !== 'continue' || !r.h.next || !r.h.next[0]) return null;
   if (isAuto ? isAuto.kind === 'bridge' : !c) return null; // a bridge run advances through bridgeAdvance; at its cap that means no block
-  if (c && !cfg.autoTrustFolders && !require('./conductor').folderTrusted(c.cwd, c.configDir)) return null;
+  if (c && L.bypassHeld(c.permissionMode, cfg)) return null; // it will not start: the message says why (SF7)
+  if (c && !require('./conductor').mayAutoTrust(c, cfg) && !require('./conductor').folderTrusted(c.cwd, c.configDir)) return null;
   const name = appName(r, c, isAuto, cfg);
   // A conductor run's window is closed with /exit by its wrapper, which archives it in the app: one line is enough.
   if (isAuto) return `[autosplit] Handoff accepted. ${O} reads this chat on a phone and cannot see the next session from here. End your turn now with exactly this line, no tool calls: Continuing in a new session in your app, named "${name}". This chat closes by itself.`;
@@ -357,14 +359,14 @@ function queueChain(inp, st, h, cfg) {
     c = { id: L.newChainId(), createdAt: Date.now(), origin: inp.session_id, originTranscript: inp.transcript_path, runs: [], stuck: 0, fallbacks: 0, errorRetries: 0, limitRetries: 0 };
   }
   Object.assign(c, {
-    status: 'queued', recovery: false, goal: h.goal, cwd, model: st.model || null, permissionMode: mode, configDir: L.sessionConfigDir(),
+    status: 'queued', recovery: false, goal: h.goal, cwd, trustFrom: process.env.CLAUDE_PROJECT_DIR || inp.cwd, model: st.model || null, permissionMode: mode, configDir: L.sessionConfigDir(),
     queue: L.readyOrder(h.next, cfg), summary: h.summary, blocked: L.blockedOf(h), quietSince: inp.transcript_path,
     // The terminal this session runs in: a continuation without a wrapper opens there (terminals.js).
     terminal: require('./terminals').detect(process.env),
     // Started through `autosplit run`: that wrapper continues it in this same terminal.
     host: process.env.AUTOSPLIT_WRAP && process.env.AUTOSPLIT_WRAP_PID ? { wrap: process.env.AUTOSPLIT_WRAP, pid: Number(process.env.AUTOSPLIT_WRAP_PID), origin: true }
       // Started from the Claude app / phone: the continuation is another app session (create_session).
-      : process.env.CLAUDE_CODE_ENVIRONMENT_KIND === 'bridge' && L.appContinuations(cfg) && !L.waitsNow(h.next, cfg) ? { bridge: null, n: 1, from: inp.session_id, asked: Date.now() } : null,
+      : process.env.CLAUDE_CODE_ENVIRONMENT_KIND === 'bridge' && L.appContinuations(cfg) && !L.waitsNow(h.next, cfg) && !L.bypassHeld(mode, cfg) ? { bridge: null, n: 1, from: inp.session_id, asked: Date.now() } : null,
   });
   // The wait next[0] declares (conductor.waitHold reads these; no session runs meanwhile). Until 2026-11-11 only a
   // handoff from one of the conductor's own sessions had its wait read, so a chain's first continuation started at once.
@@ -477,6 +479,8 @@ function bridgeAdvance(inp, st, h, cfg, auto) {
   if (h.status !== 'continue') L.log('hook', `chain ${c.id}: handoff says "${h.status}" with ${h.next.length} items in next: continuing anyway (work remains)`);
   if (auto.n + 1 > cfg.maxSessionsPerChain) { C.finish(c, 'capped', `${cfg.maxSessionsPerChain} sessions`); return null; }
   c.queue = L.readyOrder(h.next, cfg);
+  // The next app session inherits this one's mode from Claude's service, so the switch is read here (SF8).
+  if (L.bypassHeld(inp.permission_mode, cfg)) { c.permissionMode = inp.permission_mode; c.host = null; C.holdBypass(c); return null; }
   c.status = 'queued';
   setWait(c);
   // Nothing is ready: an app session would only sit and wait, so the conductor waits and starts the next one (CK8).

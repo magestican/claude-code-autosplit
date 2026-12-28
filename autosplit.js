@@ -123,7 +123,7 @@ switch (cmd) {
     c.blocked = (c.blocked || []).filter((b) => !/^Trust /.test(b));
     if (!Object.hasOwn(c, 'configDir')) c.configDir = L.configDirOfTranscript(c.originTranscript); // queued before chains recorded their account
     const sid = process.env.CLAUDE_CODE_SESSION_ID;
-    if (process.env.CLAUDE_CODE_ENVIRONMENT_KIND === 'bridge' && sid && L.appContinuations(L.config())) {
+    if (process.env.CLAUDE_CODE_ENVIRONMENT_KIND === 'bridge' && sid && L.appContinuations(L.config()) && !L.bypassHeld(c.permissionMode, L.config())) {
       // From an app session: no window (no trust dialog); this session starts the next one itself.
       c.host = { bridge: null, n: c.runs.length + 1, from: sid, asked: Date.now() };
       L.saveChain(c);

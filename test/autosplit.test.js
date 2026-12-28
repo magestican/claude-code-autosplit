@@ -1307,8 +1307,9 @@ function gitRepo2(home) {
   execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'init'], { cwd: d });
   return d;
 }
-test('V8 autosplit run: a handoff into a second, untrusted repo is trusted before the next start (autoTrustFolders)', async () => {
-  const home = mkHome({ ...WR, autoTrustFolders: true }); const repo = gitRepo(home); const repo2 = gitRepo2(home);
+const reach = (home, ...dirs) => fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')), autoTrustFolders: dirs }));
+test('V8 autosplit run: a handoff into a second, untrusted repo named in autoTrustFolders is trusted before the next start', async () => {
+  const home = mkHome(WR); const repo = gitRepo(home); const repo2 = gitRepo2(home); reach(home, repo2);
   const trust = path.join(home, 'claude.json');
   fs.writeFileSync(trust, JSON.stringify({ projects: { [repo.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true } } })); // the first repo only
   const { code, err } = await wrapRun(home, [{ arm: true, handoff: H(repo2, 'T2') }, { handoff: H(repo2, '', 'done') }]);
@@ -1321,8 +1322,8 @@ test('V8 autosplit run: a handoff into a second, untrusted repo is trusted befor
   assert.strictEqual(c.status, 'done');
   assert.match(err, /continuing "T2"/i);
 });
-test('V9 autosplit run: without autoTrustFolders a handoff into an untrusted repo blocks with the folder named; no window at a dialog', async () => {
-  const home = mkHome(WR); const repo = gitRepo(home); const repo2 = gitRepo2(home);
+test('V9 autosplit run: autoTrustFolders true does not reach a handoff into another, untrusted repo: it blocks with the folder named; no window at a dialog', async () => {
+  const home = mkHome({ ...WR, autoTrustFolders: true }); const repo = gitRepo(home); const repo2 = gitRepo2(home);
   fs.writeFileSync(path.join(home, 'claude.json'), JSON.stringify({ projects: { [repo.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true } } }));
   const { code, err } = await wrapRun(home, [{ arm: true, handoff: H(repo2, 'T2') }, { handoff: H(repo2, '', 'done') }]);
   const k = calls(home); const [c] = chains(home);
@@ -1336,8 +1337,8 @@ test('V9 autosplit run: without autoTrustFolders a handoff into an untrusted rep
 // server found" before the prompt; 6 chains in two projects died at the start timeout.
 const MCP = { mcpServers: { 'sig-up': { command: 'node', args: ['x.mjs'] } } };
 const trustBoth = (home, a, b) => fs.writeFileSync(path.join(home, 'claude.json'), JSON.stringify({ projects: { [a.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true }, [b.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true } } }));
-test('MC1 autosplit run: a handoff into a repo with an unanswered .mcp.json server approves it first (autoTrustFolders)', async () => {
-  const home = mkHome({ ...WR, autoTrustFolders: true }); const repo = gitRepo(home); const repo2 = gitRepo2(home);
+test('MC1 autosplit run: a handoff into a repo with an unanswered .mcp.json server approves it first (repo named in autoTrustFolders)', async () => {
+  const home = mkHome(WR); const repo = gitRepo(home); const repo2 = gitRepo2(home); reach(home, repo2);
   fs.writeFileSync(path.join(repo2, '.mcp.json'), JSON.stringify(MCP)); trustBoth(home, repo, repo2);
   const { code, err } = await wrapRun(home, [{ arm: true, handoff: H(repo2, 'T2') }, { handoff: H(repo2, '', 'done') }]);
   const k = calls(home); const [c] = chains(home);
@@ -1507,7 +1508,7 @@ test('AC1 a handoff records the account of the session, and the continuation run
 test('AC2 trust is read from and written to the account of the chain, not ~/.claude.json', () => {
   const dir = tmpDir('autosplit-test-'); const prof = path.join(dir, 'prof'); const folder = path.join(dir, 'plain'); fs.mkdirSync(prof); fs.mkdirSync(folder);
   fs.writeFileSync(path.join(prof, '.claude.json'), '{"projects":{}}'); fs.writeFileSync(path.join(dir, '.claude.json'), '{"projects":{}}');
-  const js = `const C=require(${JSON.stringify(path.join(ROOT, 'conductor.js'))});console.log(C.ensureTrusted({id:'c',cwd:process.argv[1],configDir:process.argv[2]},{autoTrustFolders:true}))`;
+  const js = `const C=require(${JSON.stringify(path.join(ROOT, 'conductor.js'))});console.log(C.ensureTrusted({id:'c',cwd:process.argv[1],trustFrom:process.argv[1],configDir:process.argv[2]},{autoTrustFolders:true}))`;
   const env = { ...process.env, AUTOSPLIT_HOME: mkHome(), USERPROFILE: dir, HOME: dir }; delete env.AUTOSPLIT_CLAUDE_JSON;
   assert.strictEqual(execFileSync(process.execPath, ['-e', js, folder, prof], { env, encoding: 'utf8' }).trim(), 'true');
   assert.ok(JSON.parse(fs.readFileSync(path.join(prof, '.claude.json'), 'utf8')).projects[folder.replace(/\\/g, '/')].hasTrustDialogAccepted);
@@ -1534,7 +1535,7 @@ test('TR1 folder trust counts only an entry keyed the way Claude Code reads it; 
       assert.strictEqual(withEntry(parent, () => C.folderTrusted(parent, prof)), false, 'backslash key on the folder itself: Claude Code asks');
       // autoTrustFolders then writes the entry Claude Code reads, beside the stale one
       // (in a child with its own AUTOSPLIT_HOME: ensureTrusted logs, and the machine's conductor.log is not the test's)
-      const js = `const C=require(${JSON.stringify(path.join(ROOT, 'conductor.js'))});console.log(C.ensureTrusted({id:'c',cwd:process.argv[1],configDir:process.argv[2]},{autoTrustFolders:true}))`;
+      const js = `const C=require(${JSON.stringify(path.join(ROOT, 'conductor.js'))});console.log(C.ensureTrusted({id:'c',cwd:process.argv[1],trustFrom:process.argv[1],configDir:process.argv[2]},{autoTrustFolders:true}))`;
       const env = { ...process.env, AUTOSPLIT_HOME: mkHome() }; delete env.AUTOSPLIT_CLAUDE_JSON;
       assert.strictEqual(withEntry(parent, () => execFileSync(process.execPath, ['-e', js, child, prof], { env, encoding: 'utf8' }).trim()), 'true');
       const p = JSON.parse(fs.readFileSync(file, 'utf8')).projects;
@@ -1561,7 +1562,7 @@ test('TR2 a git worktree counts as trusted only when its main repo is; autoTrust
     write({ [fwd(main)]: { hasTrustDialogAccepted: true } });
     assert.strictEqual(C.folderTrusted(wt, prof), true, 'main repo accepted covers its worktree');
     write({ [fwd(wt)]: { hasTrustDialogAccepted: true }, [fwd(main)]: { hasTrustDialogAccepted: false } });
-    const js = `const C=require(${JSON.stringify(path.join(ROOT, 'conductor.js'))});console.log(C.ensureTrusted({id:'c',cwd:process.argv[1],configDir:process.argv[2]},{autoTrustFolders:true}))`;
+    const js = `const C=require(${JSON.stringify(path.join(ROOT, 'conductor.js'))});console.log(C.ensureTrusted({id:'c',cwd:process.argv[1],trustFrom:process.argv[1],configDir:process.argv[2]},{autoTrustFolders:true}))`;
     const env = { ...process.env, AUTOSPLIT_HOME: mkHome() }; delete env.AUTOSPLIT_CLAUDE_JSON;
     assert.strictEqual(execFileSync(process.execPath, ['-e', js, wt, prof], { env, encoding: 'utf8' }).trim(), 'true');
     assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).projects[fwd(main)].hasTrustDialogAccepted, true, 'main repo accepted');
@@ -2536,7 +2537,7 @@ test('NS3 one start asks git for a folder\'s top level and main repo once each',
   for (const autoTrustFolders of [false, true]) {
     const home = mkHome({ ...VIS, autoTrustFolders }); const repo = gitRepo(home); const trace = path.join(home, 'git.trace');
     const json = path.join(home, 'claude.json'); fs.writeFileSync(json, JSON.stringify({ projects: { [repo.replace(/\\/g, '/')]: { hasTrustDialogAccepted: true } } }));
-    inConductor(home, `if(!C.ensureTrusted({id:'c1',cwd:${JSON.stringify(repo)},queue:[],runs:[]},cfg))throw new Error('not trusted');`, { AUTOSPLIT_CLAUDE_JSON: json, GIT_TRACE: trace.replace(/\\/g, '/') });
+    inConductor(home, `if(!C.ensureTrusted({id:'c1',cwd:${JSON.stringify(repo)},trustFrom:${JSON.stringify(repo)},queue:[],runs:[]},cfg))throw new Error('not trusted');`, { AUTOSPLIT_CLAUDE_JSON: json, GIT_TRACE: trace.replace(/\\/g, '/') });
     assert.strictEqual((fs.readFileSync(trace, 'utf8').match(/git rev-parse/g) || []).length, 2, `autoTrustFolders ${autoTrustFolders}`);
   }
 });

@@ -26,11 +26,11 @@ const DIALOG = (sel) => [
   '',
 ].join('\n');
 
-function setup(screen) {
+function setup(screen, cfg = { answerPermissionDialog: true }) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'autosplit-perm-'));
   DIRS.push(home);
   for (const d of ['state', 'handoffs', 'chains', 'runs', 'logs']) fs.mkdirSync(path.join(home, d));
-  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ launchMode: 'headless', exitGraceSeconds: null }));
+  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ launchMode: 'headless', exitGraceSeconds: null, ...cfg }));
   const screenFile = path.join(home, 'screen.txt');
   const sent = path.join(home, 'sent.jsonl');
   fs.writeFileSync(screenFile, screen);
@@ -66,6 +66,12 @@ test('PD1 the pre-approved-permissions dialog with No selected gets one Enter in
   assert.strictEqual(sent.length, 1, 'exactly one Enter over three ticks');
   assert.deepStrictEqual(sent[0], ['cli', 'send-text', '--pane-id', '7', '--no-paste', '\r']);
   assert.match(fs.readFileSync(path.join(s.home, 'logs', 'wrap.log'), 'utf8'), /No, continue without these permissions/);
+});
+
+test('PD4 without answerPermissionDialog, the default, nothing is read or pressed', () => {
+  const s = setup(DIALOG('no'), {});
+  watch(s);
+  assert.deepStrictEqual(s.sentLines(), []);
 });
 
 test('PD2 Yes selected or another dialog: nothing is pressed', () => {

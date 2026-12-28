@@ -37,6 +37,19 @@ function releaseLock() {
   if (cur && cur.pid === process.pid) try { fs.unlinkSync(L.P.lock); } catch {}
 }
 
+// An npm .cmd shim is only a launcher, and running it needs cmd.exe, which would read the prompt as a command line: an `&` in
+// a handoff would start a program. So the shim is read for the program it starts. null = not found; nothing is guessed.
+function shimProgram(shim) {
+  let text;
+  try { text = fs.readFileSync(shim, 'utf8'); } catch { return null; }
+  const found = [...text.matchAll(/"%(?:~dp0|dp0%)\\?([^"%]+\.(?:exe|c?js|mjs))"/gi)]
+    .map((m) => path.join(path.dirname(shim), ...m[1].split(/[\\/]+/)))
+    .filter((p) => path.basename(p).toLowerCase() !== 'node.exe' && fs.existsSync(p));
+  const p = found.pop();
+  return !p ? null : /\.exe$/i.test(p) ? [p, []] : [process.execPath, [p]];
+}
+const NO_CLAUDE = 'claude was found only as a .cmd file whose program could not be read, and autosplit does not start it through cmd.exe. Set AUTOSPLIT_CLAUDE_BIN to the full path of claude.exe or of cli.js';
+// [program, first arguments], or null: see NO_CLAUDE.
 function claudeCommand() {
   const bin = process.env.AUTOSPLIT_CLAUDE_BIN;
   if (bin) return /\.(c?js|mjs)$/i.test(bin) ? [process.execPath, [bin]] : [bin, []];
@@ -46,13 +59,12 @@ function claudeCommand() {
     : [path.join(home, '.local', 'bin', 'claude'), path.join(home, '.claude', 'local', 'claude'), '/opt/homebrew/bin/claude', '/usr/local/bin/claude'];
   for (const c of cands) if (fs.existsSync(c)) return [c, []];
   if (process.platform === 'win32') {
-    // An npm .cmd shim cannot be spawned without a shell: run it through cmd.
     try {
       const hits = execFileSync('where', ['claude'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).split(/\r?\n/).filter(Boolean);
       const exe = hits.find((h) => /\.exe$/i.test(h));
       if (exe) return [exe, []];
       const cmd = hits.find((h) => /\.cmd$/i.test(h));
-      if (cmd) return ['cmd.exe', ['/d', '/s', '/c', cmd]];
+      if (cmd) return shimProgram(cmd);
     } catch {}
   }
   return ['claude', []];
@@ -107,8 +119,27 @@ function folderTrusted(dir, configDir) {
   for (let p = keys[0]; ; p = path.dirname(p)) { if (accepted(p)) return true; if (path.dirname(p) === p) return false; }
 }
 
-// Only with config autoTrustFolders, which the owner sets in config.json. A chain's
-// folder is one the owner already works in; a window held at the dialog stops the chain.
+// May autosplit accept this chain's folder for the owner? Only with config autoTrustFolders, and a handoff names the folder,
+// which a model wrote. So true reaches the folder the chain's first session ran in, its git repo and that repo's worktrees.
+// A list also reaches the folders it names and everything below them. Anywhere else the owner is asked.
+function mayAutoTrust(chain, cfg) {
+  const a = cfg.autoTrustFolders;
+  if (!a) return false;
+  const real = (p) => { try { return L.normDir(fs.realpathSync.native(p)); } catch { return L.normDir(p); } }; // a link counts as where it leads
+  const dir = real(chain.cwd);
+  if (chain.trustFrom) {
+    if (real(chain.trustFrom) === dir) return true;
+    const repo = repoOf(chain.cwd);
+    if (repo && repo === repoOf(chain.trustFrom)) return true;
+  }
+  return Array.isArray(a) && a.some((p) => typeof p === 'string' && path.isAbsolute(p) && (dir === real(p) || dir.startsWith(real(p) + path.sep)));
+}
+// The repo a folder belongs to, a worktree's main repo included; null for a plain folder.
+function repoOf(dir) {
+  const p = mainRepo(dir) || askGit(dir, ['--show-toplevel']);
+  return p ? L.normDir(p) : null;
+}
+
 function acceptFolder(dir, configDir) {
   const file = claudeJson(configDir);
   try {
@@ -149,7 +180,7 @@ function mcpUnanswered(dir, configDir) {
   const answered = new Set(sets.flatMap((s) => [...(s.enabledMcpjsonServers || []), ...(s.disabledMcpjsonServers || [])]));
   return [...names].filter((n) => !answered.has(n));
 }
-// Only with autoTrustFolders (the owner's own switch, as for folder trust): approve them in the project's
+// Only where autoTrustFolders reaches (mayAutoTrust, as for folder trust): approve them in the project's
 // .claude/settings.local.json, the per-checkout file Claude Code documents for it. Trusting a folder already lets its
 // hooks run any code, so its own MCP servers add no new kind of trust.
 function approveMcp(dir, names) {
@@ -229,7 +260,7 @@ function buildPrompt(chain, n, cfg, handoffFile) {
     `[autosplit] Automatic continuation: chain ${chain.id}, session ${n} of at most ${cfg.maxSessionsPerChain}.`,
     // Remote Control and bridge sessions are listed in the app, so the owner reads them and can reply.
     (cfg.remoteControl || L.isBridge(chain)
-      ? `${L.OWNER} can see this session in the Claude app and may reply here, but may be away: never stop to wait for an answer. Make the sensible call and carry on. What truly needs ${L.OWNER} goes in blocked_on_user AND, in plain words, in your last message, which is what the app shows. A reply from ${L.OWNER} stands over this prompt.`
+      ? `${L.OWNER} can see this session in the Claude app and may reply here, but may be away, so do not hold the session open for an answer. Go on with what does not depend on one. What needs ${L.OWNER} goes in blocked_on_user AND, in plain words, in your last message, which is what the app shows. A reply from ${L.OWNER} stands over this prompt.`
       : `${L.OWNER} is not watching this session, so a question here gets no answer: put what needs ${L.OWNER} in blocked_on_user and carry on with everything else.`) +
       ' Follow the machine and project rules (CLAUDE.md) exactly as in any session, including commit, push and deploy rules.',
     L.OWN_CHAIN_RULE,
@@ -318,10 +349,7 @@ function launch(chain, cfg, inline = false) {
   }
   // Before EVERY visible start, not only the terminal's first (measured 2026-11-05: a handoff moved cwd to a fresh worktree
   // and the wrapper's inline start sat at "Do you trust this folder?" until the start timeout, twice; the chain failed).
-  if (chain.permissionMode === 'bypassPermissions' && !cfg.allowBypassPermissions) {
-    chain.blocked = [...new Set([...(chain.blocked || []), `The session ran with bypassPermissions, and autosplit does not go on unattended in that mode by itself. To allow it, set "allowBypassPermissions": true in ${L.P.config}, then: node "${path.join(__dirname, 'autosplit.js')}" retry ${chain.id}`])];
-    return finish(chain, 'blocked', 'bypassPermissions needs allowBypassPermissions');
-  }
+  if (L.bypassHeld(chain.permissionMode, cfg)) return holdBypass(chain);
   if (visible && !ensureTrusted(chain, cfg)) return;
   if (visible && !inline) return openChainTerminal(chain, cfg);
   const name = sessionName(chain, sessNo, cfg);
@@ -333,11 +361,16 @@ function launch(chain, cfg, inline = false) {
   const model = L.chainModel(chain, cfg);
   if (model) args.push('--model', model);
   if (process.env.AUTOSPLIT_EXTRA_ARGS) args.push(...JSON.parse(process.env.AUTOSPLIT_EXTRA_ARGS)); // e2e test: --settings with test hooks
+  const claude = claudeCommand();
+  if (!claude) {
+    chain.blocked = [...new Set([...(chain.blocked || []), `${NO_CLAUDE}, then: node "${path.join(__dirname, 'autosplit.js')}" retry ${chain.id}`])];
+    return finish(chain, 'blocked', 'claude.exe not found, only a .cmd');
+  }
   const n = chain.runs.length + 1;
   const outFile = path.join(L.P.runs, `${chain.id}-${n}.out.json`);
   const errFile = path.join(L.P.runs, `${chain.id}-${n}.err.txt`);
   const snap = gitSnapshot(chain.cwd);
-  const [cmd, pre] = claudeCommand();
+  const [cmd, pre] = claude;
   if (visible) return launchInline(chain, cfg, { n, sid, retry, startedAt, snap, name, cmd, args: [...pre, ...args, '--', prompt] });
   const outFd = fs.openSync(outFile, 'w');
   const errFd = fs.openSync(errFile, 'w');
@@ -382,14 +415,15 @@ function ensureTrusted(chain, cfg) {
   try { return trusted(chain, cfg); } finally { asked = null; }
 }
 function trusted(chain, cfg) {
-  if (cfg.autoTrustFolders && !folderTrusted(chain.cwd, chain.configDir)) acceptFolder(chain.cwd, chain.configDir);
+  const may = mayAutoTrust(chain, cfg);
+  if (may && !folderTrusted(chain.cwd, chain.configDir)) acceptFolder(chain.cwd, chain.configDir);
   if (!folderTrusted(chain.cwd, chain.configDir)) {
     const ask = `Trust ${chain.cwd} once: open Claude Code there once (claude) and accept "Do you trust this folder?", then: node "${path.join(__dirname, 'autosplit.js')}" retry ${chain.id}`;
     chain.blocked = [...new Set([...(chain.blocked || []), ask])];
     finish(chain, 'blocked', 'folder not trusted for interactive sessions (nothing ran hidden)');
     return false;
   }
-  if (cfg.autoTrustFolders) { const want = mcpUnanswered(chain.cwd, chain.configDir); if (want.length) approveMcp(chain.cwd, want); }
+  if (may) { const want = mcpUnanswered(chain.cwd, chain.configDir); if (want.length) approveMcp(chain.cwd, want); }
   const open = mcpUnanswered(chain.cwd, chain.configDir);
   if (open.length) {
     const ask = `Answer the MCP servers in ${path.join(chain.cwd, '.mcp.json')} (${open.join(', ')}) once: open Claude Code there (claude) and approve or decline them, then: node "${path.join(__dirname, 'autosplit.js')}" retry ${chain.id}`;
@@ -650,7 +684,7 @@ function startBudget(c, cfg) { return cfg.startTimeoutSeconds * 2 ** (c.noStarts
 // ("Quick safety check ... This folder pre-approves 10 tool permissions ... Bash(pulumi up*)"), with the safe answer
 // "No, continue without these permissions" selected. Answering stores nothing, so it comes back on every start: chains
 // two worktree chains sat there until "no prompt within 120, 240 and 480 s".
-// The wrapper answers it in its own wezterm pane, and only ever the selected No (the machine bans pulumi up and
+// With answerPermissionDialog the wrapper answers it in its own wezterm pane, and only ever the selected No (the machine bans pulumi up and
 // gcloud builds submit, which such folders pre-approve). Any other screen, or Yes selected, is left alone.
 const PERM_DIALOG = 'This folder pre-approves';
 const PERM_NO = /❯\s*(?:\d+\.\s*)?No, continue without these permissions/;
@@ -689,7 +723,7 @@ function watchVisible(c, r, cfg) {
   const prompts = (st.prompts || []).filter((t) => t >= r.startedAt);
   const budget = startBudget(c, cfg);
   const up = Date.now() - (r.spawnedAt || r.startedAt); // its own time only, not what came before its process
-  if (!prompts.length) answerPermDialog(c, r);
+  if (!prompts.length && cfg.answerPermissionDialog) answerPermDialog(c, r);
   // Up and listed in the app, so past every startup dialog: only slow. Two such starts got their prompt after 202 and
   // 233 s. Closing one leaves a dead entry in the app beside its second try, so it gets three times as long.
   const listed = !prompts.length && up >= budget * 1000 && inApp(c, r);
@@ -793,6 +827,10 @@ function limitResetAt(text, cfg) {
   return Date.now() + cfg.limitRetryMinutes * 60e3;
 }
 
+function holdBypass(chain) {
+  chain.blocked = [...new Set([...(chain.blocked || []), `The session ran with bypassPermissions, and autosplit does not go on unattended in that mode by itself. To allow it, set "allowBypassPermissions": true in ${L.P.config}, then: node "${path.join(__dirname, 'autosplit.js')}" retry ${chain.id}`])];
+  return finish(chain, 'blocked', 'bypassPermissions needs allowBypassPermissions');
+}
 function finish(chain, status, reason) {
   chain.status = status;
   chain.reason = reason || null;
@@ -1210,4 +1248,4 @@ if (require.main === module) {
   setInterval(safeTick, TICK);
 }
 
-module.exports = { noteHold, turnAt, transcriptLost, startFresh, launchInline, answerPermDialog, mcpUnanswered, approveMcp, waitHold, holdForWait, checkHost, bootAt, quiet, buildPrompt, limitResetAt, finalize, readOut, childEnv, stripSessionEnv, folderTrusted, ensureTrusted, folderHold, silentSince, sessionName, launch, watchVisible, finish, killRun, recheckClosed, exitCommand, exitRun, claudeCommand };
+module.exports = { noteHold, turnAt, transcriptLost, startFresh, launchInline, answerPermDialog, mcpUnanswered, approveMcp, waitHold, holdForWait, checkHost, bootAt, quiet, buildPrompt, limitResetAt, finalize, readOut, childEnv, stripSessionEnv, folderTrusted, ensureTrusted, folderHold, silentSince, sessionName, launch, watchVisible, finish, killRun, recheckClosed, exitCommand, exitRun, claudeCommand, shimProgram, NO_CLAUDE, mayAutoTrust, holdBypass };

@@ -214,6 +214,8 @@ These four can also be set for one model: see [Limits per model](#limits-per-mod
 | `maxStuck` | 6 | that many such sessions in a row end the chain as `stuck` |
 | `remoteControl` | false | `true` also lists continuations in the Claude app, and needs a claude.ai login |
 | `approveContinuation` | false | `true`: the hook approves autosplit's own `create_session` call (exact arguments only); re-run `install.js` and it also wires a PermissionRequest hook that answers for that call and for closing the session before it. No allow rule is added |
+| `autoTrustFolders` | false | accept the folder and project MCP prompts for you: `true` for the repo a chain began in, or a list of folders you trust |
+| `answerPermissionDialog` | false | `true`, in WezTerm only: press Enter on the "This folder pre-approves" prompt while its "No" is selected |
 | `allowBypassPermissions` | false | `true`: a chain from a `bypassPermissions` session goes on in that mode, unattended; `false`: it stops and says so |
 | `ownerName` | `the user` | how the notes refer to you |
 
@@ -307,7 +309,7 @@ The waiting items stay queued and are handed to that session word for word.
 - **macOS:** nothing has been run. The terminal openers have unit tests that only check the command each one builds. Reports and fixes are welcome.
 - **`approveContinuation`:** tests feed the hook its input and cannot see the approval dialog, so they prove the answer it gives and not that the dialog stays away.
 - **Closing a terminal continuation with `/exit`** is implemented for Windows only (`scripts/type-exit.ps1`); elsewhere the session is ended with SIGTERM.
-- **Folder trust:** interactive Claude asks whether you trust a folder the first time it runs in a git repo. A chain in such a repo goes `blocked`. Open `claude` there once, accept, then run `retry`. autosplit will not accept that prompt for you unless you set `autoTrustFolders` to `true` yourself.
+- **Folder trust:** interactive Claude asks whether you trust a folder the first time it runs in a git repo. A chain in such a repo goes `blocked`. Open `claude` there once, accept, then run `retry`. autosplit accepts that prompt for you only if you set `autoTrustFolders`. `true` covers the repo the chain began in and its worktrees. A list such as `["C:/code"]` also covers those folders and everything below them. A handoff that names any other folder stops the chain and asks you. The setting also approves the MCP servers in that folder's `.mcp.json`.
 
 ## Tests
 

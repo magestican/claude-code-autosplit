@@ -59,6 +59,8 @@ function plan(kind, argv, o) {
   const shellLine = `cd ${sq(o.cwd)} && ${argv.map(sq).join(' ')}`;
   switch (kind) {
     case 'console': {
+      const odd = argv.find((a) => /["\r\n]|%[^%]+%/.test(a)); // cmd.exe would end the quotes there, or put a variable's value in
+      if (odd) throw new Error(`this path cannot be opened in a console window: ${odd}. Set "terminal" to "wt" in config.json`);
       const line = `/d /s /c "start "${title}" ${argv.map((a) => `"${a}"`).join(' ')}"`;
       return ['cmd.exe', [line], { windowsVerbatimArguments: true }];
     }

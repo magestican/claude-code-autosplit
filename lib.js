@@ -67,6 +67,10 @@ const DEFAULTS = {
   taskName: 'Claude Autosplit Conductor',
   ownerName: 'the user', // named in the notes and prompts (e.g. a first name)
   remoteControl: false, // true: continuations run with --remote-control (listed in the Claude app / phone)
+  // Accept Claude Code's folder and project MCP questions for the owner. true: only for the repo a chain began in and its
+  // worktrees. ["C:/code"]: also for these folders and everything below them. A handoff that names another folder stops the chain.
+  autoTrustFolders: false,
+  answerPermissionDialog: false, // true, in WezTerm: press Enter on Claude Code's "This folder pre-approves ..." dialog while its "No, continue without these permissions" is selected
   allowBypassPermissions: false, // true: a chain from a bypassPermissions session goes on in that mode, unattended; false: it stops and says so
   approveContinuation: false, // true: the hook approves autosplit's own create_session call, exact arguments only
   // Where a continuation opens when no `autosplit run` wrapper owns the session (README "Terminals"):
@@ -470,6 +474,8 @@ function firstPrompt(transcript) {
   return null;
 }
 
+// bypassPermissions goes on unattended only when the owner allowed it, in a terminal and in the Claude app alike.
+function bypassHeld(mode, cfg) { return mode === 'bypassPermissions' && !cfg.allowBypassPermissions; }
 function childPermissionMode(mode) {
   if (!mode || mode === 'default') return 'manual';
   if (['acceptEdits', 'auto', 'bypassPermissions', 'manual', 'dontAsk'].includes(mode)) return mode;
@@ -661,5 +667,5 @@ module.exports = {
   continuationStarted, looksLikeHandover, isNotification, lastActivityAt, declaredDone, claudePid,
   P, DEFAULTS, PROFILES, renderRule, isPlugin, installerHookWired, config, configFor, modelProblems, chainModel, needsMigrate, isDisabled, ensureDirs, writeJson, readJson, log,
   lastUsage, firstUsage, subagentTranscript, handoffPath, jobCommandName, SCHEMA_TEXT, OWNER, blockedOf, validateHandoff, readHandoff, namedJobs, jobPending, jobState, looked, proseWait, declaredWait, readyOrder, waitsNow,
-  loadState, saveState, loadChain, saveChain, saveChainPatient, listChains, newChainId, childPermissionMode, firstPrompt, appContinuations, sessionConfigDir, configDirOfTranscript, OWN_CHAIN_RULE, touchesOtherChains, ownerNamesChains, ownerAsksAboutSessions, readsChainStatusOnly, worksOnAutosplit, readsChainsOnly, isBridge, bridgeArgs, recordBridged, unstartedMinutes, isAlive, normDir,
+  loadState, saveState, loadChain, saveChain, saveChainPatient, listChains, newChainId, childPermissionMode, bypassHeld, firstPrompt, appContinuations, sessionConfigDir, configDirOfTranscript, OWN_CHAIN_RULE, touchesOtherChains, ownerNamesChains, ownerAsksAboutSessions, readsChainStatusOnly, worksOnAutosplit, readsChainsOnly, isBridge, bridgeArgs, recordBridged, unstartedMinutes, isAlive, normDir,
 };
