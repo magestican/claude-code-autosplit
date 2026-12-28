@@ -62,5 +62,7 @@ Keep `hardTokens` below the point where Claude Code compacts (about 160K on a 20
   owner says" is not done: it goes in `blocked_on_user`, out of `next`.
 - A chain `blocked` with "Trust <folder>": the user opens `claude` in that folder once and accepts
   the trust prompt, then `autosplit.js retry <chain>`. Do not accept trust on their behalf.
+- Installing it for the user: ask them first whether they want the note-taker (Claude writes what they ask for into
+  `docs/BACKLOG.md` before a turn ends), and pass the answer: `node install.js --notes on` or `--notes off`. No answer means off.
 - Change behaviour through config.json, not code. After a code change: `node --test test/autosplit.test.js`
   and `node test/mutate.js` must pass, then `node install.js`.

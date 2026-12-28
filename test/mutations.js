@@ -3,6 +3,27 @@
 // 2026-11-10, 9 of 184 rows had lost their anchor and printed SKIP, so those guards were not proven.
 'use strict';
 const M = [
+  // the note-taker (notes.js)
+  ["notes.js", "!failed.has(w.id)", "true", "NT2 "],
+  ["notes.js", "asks.filter((a) => a.at > last)", "asks.filter(() => last < 0)", "NT3 "],
+  ["notes.js", "if (said && isAsk(said.text)) asks.push(", "if (said && isAsk(said.text)) asks[0] = (", "NT4 "],
+  ["notes.js", "`>>?\\\\s*${target}`", "`>[\\\\s\\\\S]*|${target}`", "NT5 "],
+  ["notes.js", "baseName(i.file_path).toLowerCase() === name.toLowerCase()", "baseName(i.file_path).toLowerCase().endsWith(name.toLowerCase())", "NT6 "],
+  ["notes.js", ".every((w) => YES.has(w))", ".some((w) => YES.has(w))", "NT7 "],
+  ["notes.js", "!onlyQuestions || REQUEST", "REQUEST", "NT7 "],
+  ["notes.js", "!onlyQuestions || REQUEST.test(t)", "true || REQUEST.test(t)", "NT7 "],
+  ["notes.js", "e.isMeta || e.isCompactSummary", "e.isMeta", "NT8 "],
+  ["notes.js", "if (!e || e.isSidechain) return null;", "if (!e) return null;", "NT8 "],
+  ["notes.js", "while (start >= 0 && !(typed(entries[start]) || {}).top) start--;", "start = 0;", "NT9 "],
+  ["lib.js", "  notes: false,", "  notes: true,", "NT10 "],
+  ["hook.js", "if (st.notes.blocks > N.MAX_BLOCKS)", "if (false)", "NT11 "],
+  ["hook.js", "inp.permission_mode === 'plan' || !inp.transcript_path", "!inp.transcript_path", "NT11 "],
+  ["hook.js", "noteEvent = 'UserPromptSubmit'; ", "", "NT11 "],
+  ["hook.js", "return ask ? out({ decision: 'block', reason: ask }) : onStop(inp, cfg, isAuto);", "if (ask) out({ decision: 'block', reason: ask }); return onStop(inp, cfg, isAuto);", "NT12 "],
+  ["notes.js", "return /^\\s*y(es)?\\s*$/i.test(answer);", "return !/^\\s*n/i.test(answer);", "NT13 "],
+  ["notes.js", "if (typeof current.notes === 'boolean') return current.notes;", "", "NT14 "],
+  ["notes.js", "if (!tty) return undefined;", "", "NT14 "],
+  ["notes.js", "plugin ? process.env.CLAUDE_PLUGIN_OPTION_NOTES : undefined", "process.env.CLAUDE_PLUGIN_OPTION_NOTES", "NT15 "],
   ['install.js', 'if (allowed.length) say(', 'if (false) say(', 'I4 '],
   // v1.3.0, the security review of 2026-12-26
   ['terminals.js', "replace(/[^\\p{L}\\p{N} .,:()_/+-]/gu, ' ')", "replace(/[\\r\\n\"&|<>^%]/g, ' ')", 'T2 '],

@@ -6,5 +6,13 @@
   "homepage": "https://github.com/magestican/claude-code-autosplit",
   "repository": "https://github.com/magestican/claude-code-autosplit",
   "license": "MIT",
+  "userConfig": {
+    "notes": {
+      "type": "boolean",
+      "title": "Note-taker",
+      "description": "Optional. Claude writes what you ask for into docs/BACKLOG.md of your project, in your own words, before it ends its turn. It adds a little work to most turns.",
+      "default": false
+    }
+  },
   "keywords": ["context", "handoff", "sessions", "compaction", "hooks"]
 }

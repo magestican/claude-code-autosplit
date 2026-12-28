@@ -1,9 +1,10 @@
 // Installs autosplit for every Claude Code session of this user. Idempotent; safe to re-run.
-//   node install.js [--profile standard|large] [--owner <name>] [--soft <K>] [--hard <K>] [--skip-tests]
+//   node install.js [--profile standard|large] [--owner <name>] [--soft <K>] [--hard <K>] [--notes on|off] [--skip-tests]
 //        preflight (syntax + full test suite), then wire everything
 //        --profile standard  limits for a 200K context window (the default on a first install)
 //        --profile large     limits for a 1M context window
 //        --owner <name>    the name the notes use for you (default "the user")
+//        --notes on|off    the optional note-taker (notes.js). Not given: asked once, and off when nobody can answer
 //        --preflight-only  run step 1 and stop; nothing is wired
 //        --rule-only       run step 5 only: re-render docs/CLAUDE-RULE.md into ~/.claude/CLAUDE.md after the rule
 //                          text changed; hooks, the scheduled task and config.json are not touched
@@ -16,6 +17,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync, execFileSync } = require('child_process');
 const L = require('./lib');
+const N = require('./notes');
 
 const DIR = __dirname;
 const { PROFILES, renderRule } = L;
@@ -32,7 +34,7 @@ const opt = (k) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : nu
 const say = (m) => console.log(m);
 
 function preflight() {
-  for (const f of ['lib.js', 'hook.js', 'conductor.js', 'autosplit.js', 'wrap.js', 'terminals.js']) {
+  for (const f of ['lib.js', 'hook.js', 'conductor.js', 'autosplit.js', 'wrap.js', 'terminals.js', 'notes.js']) {
     const r = spawnSync(process.execPath, ['--check', path.join(DIR, f)], { encoding: 'utf8' });
     if (r.status !== 0) throw new Error(`syntax error in ${f}:\n${r.stderr}`);
   }
@@ -144,7 +146,7 @@ function claudeMd(cfg) {
   say(`5/5 rule ${uninstall ? 'removed from' : 'written to'} ${CLAUDE_MD}`);
 }
 
-try {
+(async () => { try {
   // --rule-only: the rule text changed (a merge of docs/CLAUDE-RULE.md), nothing else. Re-running the whole install for
   // that would rewrite settings.json and re-create the scheduled task; this path writes only the CLAUDE.md section.
   if (argv.includes('--rule-only')) {
@@ -172,14 +174,18 @@ try {
   if (next.hardTokens && next.softTokens && next.hardTokens <= next.softTokens) throw new Error(`hard (${next.hardTokens}) must be above soft (${next.softTokens})`);
   const badModels = L.modelProblems({ ...L.DEFAULTS, ...next });
   if (!uninstall && badModels.length) throw new Error(`config.models: ${badModels.join('; ')}`);
+  const notes = uninstall ? undefined : await N.choose(argv, current, { input: process.stdin, output: process.stdout, tty: !!(process.stdin.isTTY && process.stdout.isTTY) });
+  if (notes !== undefined) next.notes = notes;
   if (!uninstall) L.writeJson(L.P.config, next);
   say(`2/5 runtime folder ${L.P.home}; config ${L.P.config}${profile ? ` (profile ${profile})` : ''}`);
   const cfg = L.config();
   wireHooks();
   scheduledTask(cfg);
   claudeMd(cfg);
+  const unasked = '. It is optional and nobody was asked: if you are an agent, ask the user whether Claude should write what they ask for into docs/BACKLOG.md';
+  if (!uninstall) say(`note-taker: ${notes ? 'on' : 'off'}${notes === undefined ? unasked : ''}. Change it with: node install.js --skip-tests --notes ${notes ? 'off' : 'on'}`);
   say(uninstall ? 'autosplit uninstalled (data kept in ' + L.P.home + ')' : 'autosplit installed. New and already-open sessions use it from their next hook call.');
 } catch (e) {
   console.error('INSTALL FAILED: ' + e.message);
   process.exit(1);
-}
+} })();

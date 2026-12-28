@@ -5,14 +5,16 @@
 const fs = require('fs');
 const path = require('path');
 const L = require('./lib');
+const N = require('./notes');
 
 // fs.writeSync: process.stdout on a Windows pipe is async and process.exit could drop it.
 // A close request (pendingNote) joins whatever reply the handler makes: two JSON objects on stdout are invalid.
 let pendingNote = null;
+let noteEvent = 'PostToolUse';
 function out(obj) {
   if (pendingNote) {
     obj = obj || {};
-    const h = obj.hookSpecificOutput || { hookEventName: 'PostToolUse' };
+    const h = obj.hookSpecificOutput || { hookEventName: noteEvent };
     h.additionalContext = h.additionalContext ? `${h.additionalContext}\n${pendingNote}` : pendingNote;
     obj.hookSpecificOutput = h;
     pendingNote = null;
@@ -689,6 +691,22 @@ function noteStarted(inp, isAuto) {
   L.log('hook', `${inp.session_id}: its prompt hook left nothing; ${inp.hook_event_name} proves the start`);
 }
 
+// The note-taker (notes.js, config notes): the reason to hold this turn, or null. The same ask holds a turn three times at
+// most, so a session that cannot write (a full disk, a read-only folder) still ends.
+function notesAtStop(inp, cfg) {
+  if (inp.agent_id || inp.permission_mode === 'plan' || !inp.transcript_path) return null;
+  let entries;
+  try { entries = N.readTranscript(inp.transcript_path); } catch { return null; }
+  const asks = N.unwritten(entries, cfg.notesFile);
+  if (!asks.length) return null;
+  const st = L.loadState(inp.session_id);
+  const last = asks[asks.length - 1].key;
+  st.notes = { key: last, blocks: st.notes && st.notes.key === last ? st.notes.blocks + 1 : 1 };
+  L.saveState(inp.session_id, st);
+  if (st.notes.blocks > N.MAX_BLOCKS) { L.log('hook', `${inp.session_id}: gave up asking for a note after ${N.MAX_BLOCKS} times`); return null; }
+  return N.stopReason(asks, cfg.notesFile, O);
+}
+
 function main(raw) {
   if (PLUGIN && L.installerHookWired()) return; // the installed copy does the work
   const cfg = L.config();
@@ -702,8 +720,15 @@ function main(raw) {
     case 'PreToolUse': return onPreToolUse(inp, cfg, isAuto);
     case 'PermissionRequest': return onPermissionRequest(inp, cfg, isAuto);
     case 'PostToolUse': onPostToolUse(inp, cfg, isAuto); return out(null); // writes a pendingNote if the handler replied nothing
-    case 'Stop': return onStop(inp, cfg, isAuto);
-    case 'UserPromptSubmit': return onUserPromptSubmit(inp, cfg, isAuto);
+    case 'Stop': {
+      // Before the handoff is looked at: a session that hands over is closed, and an ask nobody wrote down would go with it.
+      const ask = N.isOn(cfg, PLUGIN) && notesAtStop(inp, cfg);
+      return ask ? out({ decision: 'block', reason: ask }) : onStop(inp, cfg, isAuto);
+    }
+    case 'UserPromptSubmit':
+      if (N.isOn(cfg, PLUGIN) && N.isAsk(inp.prompt)) { noteEvent = 'UserPromptSubmit'; pendingNote = N.reminder(cfg.notesFile, O); }
+      onUserPromptSubmit(inp, cfg, isAuto);
+      return pendingNote ? out(null) : undefined; // the handler replied nothing: the reminder still goes out
     case 'SessionStart': return onSessionStart(inp, cfg, isAuto);
   }
 }

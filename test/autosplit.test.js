@@ -2048,7 +2048,7 @@ test('I8 install, re-install and uninstall work from a folder with any name and 
   const box = fs.mkdtempSync(path.join(os.tmpdir(), 'autosplit-i1-'));
   const dir = path.join(box, 'some-unrelated-name'); const hm = path.join(box, 'home');
   fs.mkdirSync(path.join(dir, 'docs'), { recursive: true }); fs.mkdirSync(path.join(hm, '.claude'), { recursive: true });
-  for (const f of ['lib.js', 'install.js', path.join('docs', 'CLAUDE-RULE.md')]) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
+  for (const f of ['lib.js', 'notes.js', 'install.js', path.join('docs', 'CLAUDE-RULE.md')]) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
   const settings = path.join(hm, '.claude', 'settings.json'); const md = path.join(hm, '.claude', 'CLAUDE.md');
   const mine = { type: 'command', command: 'node "/x/my-tools/hook.js"' };
   const stale = { type: 'command', command: 'node "/old/autosplit-copy/hook.js"' };
@@ -2148,7 +2148,7 @@ test('H58 stop ends a chain whose app continuation never started; retry then que
 // refused every time with 'test suite failed' and no test named. Runs the real preflight on a copy with a stub suite.
 function preflightOn(stubTest) {
   const dir = tmpDir('autosplit-preflight-');
-  for (const f of ['install.js', 'lib.js', 'hook.js', 'conductor.js', 'autosplit.js', 'wrap.js', 'terminals.js']) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
+  for (const f of ['install.js', 'lib.js', 'hook.js', 'conductor.js', 'autosplit.js', 'wrap.js', 'terminals.js', 'notes.js']) fs.copyFileSync(path.join(ROOT, f), path.join(dir, f));
   fs.mkdirSync(path.join(dir, 'test'));
   fs.writeFileSync(path.join(dir, 'test', 'autosplit.test.js'), `const test = require('node:test');\n${stubTest}\n`);
   // A home of its own too: if --preflight-only ever stopped stopping, it would rewire the real settings.json and task.

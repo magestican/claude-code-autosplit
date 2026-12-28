@@ -156,6 +156,19 @@ Claude Code's own shutdown archives the session in the app. It is killed only if
 after `exitGraceSeconds`. The last session of a chain and a session you typed into are not asked to
 leave, so they stay listed.
 
+## The note-taker
+
+This part is optional. The installer and the plugin both ask whether you want it, and it stays off unless you say yes.
+
+Chat is lost when a session closes. With the note-taker on, Claude writes what you ask for into `docs/BACKLOG.md` in your project, in your own words and with the date. If a turn is about to end and one of your messages has no note yet, the hook sends Claude back to write it. That includes messages you send while Claude is working. A session does not hand its work over until the note is there, so the next session can read what you asked for.
+
+- **It notes more than requests.** Every message counts, except a plain question and a short yes or thanks. Some remarks will end up in the file too.
+- **It cannot judge the note.** It sees that the file was written after your message, not whether the note is right.
+- **It gives up after three tries**, so a session that cannot write the file still ends. It does nothing in plan mode.
+- **It costs a little.** Most turns get one more file edit.
+
+To change your answer, run `node install.js --skip-tests --notes on` (or `off`). With the plugin, use `/config`.
+
 ## Commands
 
 ```
@@ -218,6 +231,8 @@ These four can also be set for one model: see [Limits per model](#limits-per-mod
 | `answerPermissionDialog` | false | `true`, in WezTerm only: press Enter on the "This folder pre-approves" prompt while its "No" is selected |
 | `allowBypassPermissions` | false | `true`: a chain from a `bypassPermissions` session goes on in that mode, unattended; `false`: it stops and says so |
 | `ownerName` | `the user` | how the notes refer to you |
+| `notes` | false | the note-taker, asked at install: see [The note-taker](#the-note-taker). As a plugin, change it in `/config` |
+| `notesFile` | `docs/BACKLOG.md` | the file it checks; the same file name in another folder of the project counts too |
 
 `--soft <K>` and `--hard <K>` on `install.js` change the sizes without editing the file.
 
@@ -332,6 +347,7 @@ reworded line cannot leave a guard unproven (`mutate.js` would only print SKIP f
 | conductor.js | runs chains: opens a terminal per chain, retries, caps, usage limits; exits when idle |
 | wrap.js | `autosplit run`: sessions one after another in the current terminal |
 | terminals.js | detects the terminal a session runs in and opens new windows/tabs |
+| notes.js | the note-taker: what counts as a message to note, the check, the question at install |
 | lib.js | config, transcript reading, handoff schema, chain/state files |
 | autosplit.js | the control CLI |
 | closer.js | ends a finished plain session (ran `done`, no wrapper) once its continuation has its first prompt |

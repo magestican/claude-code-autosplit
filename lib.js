@@ -92,6 +92,8 @@ const DEFAULTS = {
   exitGraceSeconds: 60,
   exitCommand: null,
   exitCommandSeconds: 120, // the exit command itself may run this long; one PowerShell start can take over 30 s on a loaded machine
+  notes: false, // true: every ask the user types is written into notesFile, in their words, before the turn may end (notes.js)
+  notesFile: 'docs/BACKLOG.md', // where; the same file name in another folder of the project counts too
   closePreviousAfterSeconds: 60, // app sessions: the continuation archives its finished parent this long after the parent's Stop (time to type into it instead); null = off
 };
 
