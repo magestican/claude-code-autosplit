@@ -133,3 +133,9 @@ test('SF8 the same for a later app session of the chain, and for retry', () => {
   assert.match(off.again, /queued c1/); assert.doesNotMatch(off.again, /create_session/, 'retry without the setting goes to the conductor, which stops it again');
   assert.match(on.out, /create_session/);
 });
+
+test('SF9 no text for Claude tells it not to argue or not to ask, and the user stands over the note', () => {
+  const read = (f) => fs.readFileSync(path.join(ROOT, f), 'utf8').replace(/\s+/g, ' ');
+  for (const f of ['SKILL.md', 'docs/CLAUDE-RULE.md', 'conductor.js', 'hook.js', 'lib.js']) assert.doesNotMatch(read(f), /(never|do not|don't) argue|never ask the user|never stop to wait/i, f);
+  for (const f of ['SKILL.md', 'docs/CLAUDE-RULE.md']) assert.match(read(f), /what the user says in the session stands over it/, f);
+});

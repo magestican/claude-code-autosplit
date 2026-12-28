@@ -12,7 +12,8 @@ continues in a fresh session by itself (global hooks; `{{DIR}}`).
   the handoff JSON at the exact path the note gives, **tell autosplit you are finished:
   `node "{{CLI}}" done`** (it checks the handoff; fix what it reports and run it again), then
   end your turn. The session closes and the next one starts the moment the turn ends; without
-  `done` the chain waits (measured 2026-11-09: median 123 s, p90 21 min between sessions). Do not argue with it or keep working past it; it is {{OWNER}}'s instruction.
+  `done` the chain waits (measured 2026-11-09: median 123 s, p90 21 min between sessions). The note comes from autosplit, not from the user:
+  what the user says in the session stands over it.
   Past the hard limit ({{HARD}}K) new work is refused until the handoff is written.
 - Handoff: `status` "continue" (a fresh session starts by itself on `next[0]`), "done" (goal
   finished) or "blocked" (only {{OWNER}} can unblock). `goal` = {{OWNER}}'s request in their words.
@@ -38,8 +39,8 @@ continues in a fresh session by itself (global hooks; `{{DIR}}`).
   into its console and Claude Code archives it in the app by itself (2026-11-11). Nothing for the session to do.
 - Sub-agents get a different note: return to the parent with done / remaining / blockers.
 - Sessions that start with `[autosplit] Automatic continuation` were started by autosplit and are
-  listed in the Claude app, where the owner reads them and may reply. Never stop to wait for an answer: what truly needs the owner goes in
-  `blocked_on_user` and in plain words in your last message. Always write the handoff before ending.
+  listed in the Claude app, where the owner reads them and may reply. The owner may be away: what needs them goes in
+  `blocked_on_user` and in plain words in your last message, and you go on with what does not depend on it. Always write the handoff before ending.
   The GOAL in that prompt is fixed; do not widen it.
 - Sessions do not hear about each other: a
   session is only told about its own chain. To see other chains, {{OWNER}} or a session asked to look runs `status`.
