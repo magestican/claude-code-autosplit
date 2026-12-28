@@ -1,5 +1,5 @@
 'use strict';
-// NT1..NT15: the note-taker (config notes: true). Every ask the user types is written into a notes file, in their words,
+// NT1..NT17: the note-taker (config notes: true). Every ask the user types is written into a notes file, in their words,
 // before the turn may end. Off by default.
 const test = require('node:test');
 const assert = require('node:assert');
@@ -136,9 +136,15 @@ test('NT14 no question when it was answered before, when a flag answers it, or w
   }
   await assert.rejects(choose(['--notes', 'maybe'], {}, 'y\n'), /--notes wants on or off/);
 });
+function settings(h, notes) {
+  fs.mkdirSync(path.join(h, '.claude'), { recursive: true });
+  const other = { 'other@x': { options: { notes: true } } };
+  fs.writeFileSync(path.join(h, '.claude', 'settings.json'), JSON.stringify({ pluginConfigs: notes === undefined ? other : { ...other, 'autosplit@magestican': { options: { notes } } } }));
+}
 test('NT15 as a plugin, the answer given to Claude Code decides', () => {
   const h = home({ notes: true });
   const as = (answer, plugin = ROOT) => {
+    settings(h, answer === 'true');
     const t = path.join(h, 't.jsonl'); fs.writeFileSync(t, JSON.stringify(ASK[0]));
     const env = { ...process.env, AUTOSPLIT_HOME: h, AUTOSPLIT_NO_CONDUCTOR: '1', HOME: h, USERPROFILE: h, CLAUDE_PLUGIN_ROOT: plugin, CLAUDE_PLUGIN_OPTION_NOTES: answer };
     for (const k of ['AUTOSPLIT_CHAIN', 'AUTOSPLIT_WRAP', 'CLAUDE_CONFIG_DIR']) delete env[k];
@@ -148,4 +154,35 @@ test('NT15 as a plugin, the answer given to Claude Code decides', () => {
   assert.match(as('false', path.join(os.tmpdir(), 'another-plugin')), /autosplit notes/, 'the answer to another plugin is not ours');
   const q = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).userConfig;
   assert.deepStrictEqual([Object.keys(q), q.notes.type, q.notes.default], [['notes'], 'boolean', false]);
+});
+// Measured with Claude Code 2.1.358: `claude plugin install` in a shell asks nothing, it only names the unset option.
+const start = (h, extra = {}, more = {}) => {
+  const env = { ...process.env, AUTOSPLIT_HOME: h, AUTOSPLIT_NO_CONDUCTOR: '1', HOME: h, USERPROFILE: h, CLAUDE_PLUGIN_ROOT: ROOT, ...more };
+  for (const k of ['AUTOSPLIT_CHAIN', 'AUTOSPLIT_WRAP', 'CLAUDE_CONFIG_DIR', 'CLAUDE_PLUGIN_OPTION_NOTES']) if (!(k in more)) delete env[k];
+  if (more.CLAUDE_PLUGIN_ROOT === '') delete env.CLAUDE_PLUGIN_ROOT;
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'hook.js')], { input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', session_id: 'S3', transcript_path: path.join(h, 't.jsonl'), cwd: h, ...extra }), env, encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
+  return /note-taker, an optional part/.test(r.stdout);
+};
+const answer = (h, word) => spawnSync(process.execPath, [path.join(ROOT, 'autosplit.js'), 'notes', word], { env: { ...process.env, AUTOSPLIT_HOME: h }, encoding: 'utf8' });
+test('NT16 a plugin nobody was asked about has Claude ask, in three sessions at most, and never after an answer', () => {
+  const h = home({ softTokens: 5 });
+  assert.strictEqual(start(h, { source: 'compact' }), false, 'only a new session');
+  assert.strictEqual(start(h, {}, { CLAUDE_PLUGIN_ROOT: '' }), false, 'the installer has asked itself');
+  assert.deepStrictEqual([1, 2, 3, 4].map(() => start(h)), [true, true, true, false]);
+  assert.strictEqual(JSON.parse(fs.readFileSync(path.join(h, 'config.json'), 'utf8')).softTokens, 5, 'the config keeps the rest');
+  for (const given of [true, false]) { const g = home({}); settings(g, given); assert.strictEqual(start(g), false, `answered ${given} in Claude Code`); }
+  for (const word of ['on', 'off']) { const g = home({}); assert.strictEqual(answer(g, word).status, 0); assert.strictEqual(start(g), false, `answered ${word}`); }
+});
+test('NT17 the answer given in the session counts, and the default Claude Code passes on is no answer', () => {
+  const h = home({ softTokens: 5 }); settings(h, undefined);
+  const on = () => {
+    const env = { ...process.env, AUTOSPLIT_HOME: h, AUTOSPLIT_NO_CONDUCTOR: '1', HOME: h, USERPROFILE: h, CLAUDE_PLUGIN_ROOT: ROOT, CLAUDE_PLUGIN_OPTION_NOTES: 'false' };
+    for (const k of ['AUTOSPLIT_CHAIN', 'AUTOSPLIT_WRAP', 'CLAUDE_CONFIG_DIR']) delete env[k];
+    return spawnSync(process.execPath, [path.join(ROOT, 'hook.js')], { input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'S4', cwd: h, prompt: 'add a dark mode' }), env, encoding: 'utf8' }).stdout.includes('[autosplit notes]');
+  };
+  answer(h, 'on'); assert.strictEqual(on(), true);
+  answer(h, 'off'); assert.strictEqual(on(), false);
+  assert.strictEqual(answer(h, 'maybe').status, 2);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(h, 'config.json'), 'utf8')), { softTokens: 5, notes: false });
 });

@@ -5,6 +5,8 @@
 // words and by "?". It sees that the notes file was written after the message, not whether the note is faithful.
 'use strict';
 const fs = require('fs');
+const os = require('os');
+const path = require('path');
 
 const MAX_BLOCKS = 3;
 const COMPLAINT = /\b(terrible|awful|ugly|bad|wrong|broken|laggy|slow|annoying|confusing|missing|doesn'?t work|not working|i asked for|should (be|have))\b/i;
@@ -114,10 +116,28 @@ async function choose(argv, current, { input, output, tty }) {
   return /^\s*y(es)?\s*$/i.test(answer);
 }
 
-// Is it on? As a plugin the answer is the one Claude Code asked for (userConfig in plugin.json); otherwise config.json says.
+// What the user told Claude Code itself (/plugin configure, or install --config), or undefined. Read from the settings: the
+// variable carries the default "false" too, which is nobody's answer. "true" can only be an answer.
+function pluginAnswer() {
+  if (process.env.CLAUDE_PLUGIN_OPTION_NOTES === 'true') return true;
+  const dir = process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
+  let all; try { all = JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8')).pluginConfigs || {}; } catch { return undefined; }
+  const own = Object.keys(all).find((id) => id.startsWith('autosplit@'));
+  const given = own && all[own] && all[own].options && all[own].options.notes;
+  return typeof given === 'boolean' ? given : undefined;
+}
 function isOn(cfg, plugin) {
-  const answer = plugin ? process.env.CLAUDE_PLUGIN_OPTION_NOTES : undefined;
-  return answer === undefined ? cfg.notes === true : answer === 'true';
+  const answer = plugin ? pluginAnswer() : undefined;
+  return answer === undefined ? cfg.notes === true : answer;
 }
 
-module.exports = { MAX_BLOCKS, isAsk, unwritten, readTranscript, reminder, stopReason, choose, isOn };
+// Installing the plugin from a shell asks nothing, so Claude asks in the first session. saved: config.json as it is on disk.
+const MAX_ASKED = 3;
+const mustAsk = (saved) => typeof saved.notes !== 'boolean' && (saved.notesAsked || 0) < MAX_ASKED && pluginAnswer() === undefined;
+function question(owner, file, control) {
+  return `[autosplit] The autosplit plugin has a note-taker, an optional part that is off, and nobody has asked ${owner} about it yet. ` +
+    `Do what they ask first. Then, in the same reply, ask them once: do they want Claude to write what they ask for into ${file} of their project, in their own words, before a turn ends? It adds a little work to most turns. ` +
+    `Save the answer: ${control} notes on, or ${control} notes off. Switch it on only if they say yes. If nobody can answer here (a script, claude -p), do not ask.`;
+}
+
+module.exports = { MAX_BLOCKS, isAsk, unwritten, readTranscript, reminder, stopReason, choose, isOn, mustAsk, question };

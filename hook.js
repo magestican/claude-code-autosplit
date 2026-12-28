@@ -643,7 +643,16 @@ function onSessionStart(inp, cfg, isAuto) {
   // Every session, every source (startup, resume, compact, clear): a compaction must not lose it.
   // A plugin has no section in CLAUDE.md: the rule comes with it.
   const rule = PLUGIN ? `${L.renderRule(cfg)}\n` : '';
-  out({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: rule + L.OWN_CHAIN_RULE } });
+  out({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: rule + L.OWN_CHAIN_RULE + askAboutNotes(inp, cfg, isAuto) } });
+}
+
+// Counted, not marked once: a session that nobody answers must not use up the only question.
+function askAboutNotes(inp, cfg, isAuto) {
+  if (!PLUGIN || isAuto || inp.source !== 'startup') return '';
+  const saved = L.readJson(L.P.config);
+  if (!saved || !N.mustAsk(saved)) return '';
+  L.writeJson(L.P.config, { ...saved, notesAsked: (saved.notesAsked || 0) + 1 });
+  return `\n${N.question(O, cfg.notesFile, CONTROL)}`;
 }
 
 // Old per-session files: state 14 days, handoffs/runs/chains 30 days (finished chains only).

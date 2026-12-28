@@ -8,6 +8,7 @@
 //   conductor         run the conductor in the foreground (normally the scheduled task does it)
 //   show <chainId>    the chain file
 //   done [handoff]    a session says it is finished: checks its handoff; the next session starts as soon as its turn ends
+//   notes on | off    the optional note-taker (notes.js)
 //   run [claude args] claude in this terminal; at the limit it continues in a fresh session HERE
 'use strict';
 const fs = require('fs');
@@ -58,6 +59,15 @@ switch (cmd) {
     if (arg === 'off') { c.migrate = false; console.log('migrate off: sessions hand over by size only; continuations still start on ' + (c.model || 'the old session model')); }
     else { c.model = arg; c.migrate = true; console.log('every continuation starts on ' + arg + '; every session on another model hands over at its next tool call'); }
     fs.writeFileSync(L.P.config, JSON.stringify(c, null, 4));
+    break;
+  }
+  case 'notes': {
+    if (!['on', 'off'].includes(arg)) { console.log('usage: notes on | notes off'); process.exit(2); }
+    const c = L.readJson(L.P.config);
+    if (!c && fs.existsSync(L.P.config)) { console.log(`${L.P.config} is not valid JSON; nothing was changed`); process.exit(1); }
+    const { notesAsked, ...rest } = c || { enabled: true };
+    L.writeJson(L.P.config, { ...rest, notes: arg === 'on' });
+    console.log(`note-taker ${arg}. An answer given in /plugin configure stands over this one.`);
     break;
   }
   case 'pause': fs.writeFileSync(L.P.pause, new Date().toISOString()); console.log('paused: running sessions finish, nothing new starts'); break;
@@ -182,5 +192,5 @@ switch (cmd) {
   }
   case 'show': console.log(JSON.stringify(L.loadChain(arg), null, 1)); break;
   case 'conductor': require('child_process').spawnSync(process.execPath, [require('path').join(__dirname, 'conductor.js')], { stdio: 'inherit' }); break;
-  default: console.log(fs.readFileSync(__filename, 'utf8').split('\n').slice(0, 10).join('\n'));
+  default: console.log(fs.readFileSync(__filename, 'utf8').split('\n').slice(0, 11).join('\n'));
 }

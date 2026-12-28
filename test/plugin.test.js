@@ -64,7 +64,7 @@ test('PL4 the first plugin session gets the limits of a 200K window, as a first 
   assert.strictEqual(config(home).hardTokens, 130000);
   const own = mk(); fs.mkdirSync(path.join(own, 'data')); fs.writeFileSync(path.join(own, 'data', 'config.json'), '{"softTokens":222000}');
   run(own, true);
-  assert.deepStrictEqual(config(own), { softTokens: 222000 });
+  assert.deepStrictEqual(config(own), { softTokens: 222000, notesAsked: 1 });
 });
 
 test('PL5 settings.json is read from CLAUDE_CONFIG_DIR when that is set', () => {
