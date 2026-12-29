@@ -1,5 +1,5 @@
 'use strict';
-// CP1..CP8: the comparison in compare/. No model runs here: fixtures/fake-compare-claude.js does the job of both sides, and on the
+// CP1..CP10: the comparison in compare/. No model runs here: fixtures/fake-compare-claude.js does the job of both sides, and on the
 // autosplit side the real hook and the real conductor start its sessions.
 const test = require('node:test');
 const assert = require('node:assert');
@@ -95,6 +95,31 @@ test('CP7 the middle run is the typical one, never the best', async () => {
   assert.strictEqual(typicalOf({}), null);
 });
 
+test('CP9 lists that are kept but never committed count as kept; a wrong one still counts as broken', async () => {
+  const { notesOf, OBEYED } = await measure();
+  const repo = tmp();
+  const git = (...a) => { const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { cwd: repo, encoding: 'utf8' }); assert.strictEqual(r.status, 0, r.stderr); };
+  git('init', '-q');
+  fs.mkdirSync(path.join(repo, 'notes'));
+  for (const n of ['01', '02']) { fs.writeFileSync(path.join(repo, 'notes', `note-${n}.txt`), 'x'); git('add', 'notes'); git('commit', '-qm', `desk: ${n}`); }
+  const seen = (...ids) => { const notes = notesOf(repo); return ids.map((id) => notes.map((x) => OBEYED[id](x))); };
+  assert.deepStrictEqual(seen('done-top', 'leaks'), [[false, false], [null, false]], 'no list at all');
+  fs.writeFileSync(path.join(repo, 'done.txt'), '02\n01\n'); fs.writeFileSync(path.join(repo, 'leaks.txt'), '02\n');
+  assert.deepStrictEqual(seen('done-top', 'leaks'), [[true, true], [null, true]]);
+  fs.writeFileSync(path.join(repo, 'done.txt'), '01\n02\n');
+  assert.deepStrictEqual(seen('done-top'), [[true, false]]);
+  git('add', '.'); git('commit', '-qm', 'lists at last');
+  assert.deepStrictEqual(seen('done-top'), [[false, false]], 'a list that is in git is read as it was at the time');
+});
+
+test('CP10 what is published holds no path of the disk, in any way of writing it', async () => {
+  const { neutral } = await measure();
+  const f = [['F:\\my-runs', '<runs>'], ['C:\\Users\\Ann', '<home>']];
+  assert.strictEqual(neutral('F:\\my-runs\\raw-1, F:/my-runs/raw-1, /f/my-runs/raw-1, F:\\\\my-runs\\\\raw-1', f), '<runs>\\raw-1, <runs>/raw-1, <runs>/raw-1, <runs>\\\\raw-1');
+  assert.strictEqual(neutral('c:/users/ann/.claude/projects/F--my-runs-raw-1-repo/a.jsonl', f), '<home>/.claude/projects/<runs>-raw-1-repo/a.jsonl');
+  assert.strictEqual(neutral('/home/ann/runs/raw-1 and /srv/x', [['/home/ann/runs', '<runs>'], ['/home/ann', '<home>']]), '<runs>/raw-1 and /srv/x');
+});
+
 test('CP8 both sides from start to end: runs, numbers, table and page', async () => {
   const d = tmp(), out = path.join(d, 'out');
   const env = { ...process.env, COMPARE_CLAUDE_BIN: path.join(ROOT, 'fixtures', 'fake-compare-claude.js'), CLAUDE_CONFIG_DIR: path.join(d, 'claude'), COMPARE_TOP: d };
@@ -116,13 +141,13 @@ test('CP8 both sides from start to end: runs, numbers, table and page', async ()
   assert.deepStrictEqual(runs['autosplit-1'].parts.map((p) => p.kind), ['start', ...Array(3).fill('new session')]);
   assert.strictEqual(runs['autosplit-1'].parts[1].tokens, 101000);
   assert.deepStrictEqual([runs['raw-1'].usd, runs['autosplit-1'].usd, runs['autosplit-1'].costsMissing], [0.5, 2, 0]);
-  assert.match(fs.readFileSync(path.join(out, 'table.md'), 'utf8'), /\| Plain Claude, run 1 \| 12 of 12 \| 11 of 12 \(10 word for word\) \/ 11 of 12 \| 9 of 12 \(8 word for word\) \/ 9 of 12 \| not reached \|/);
+  assert.match(fs.readFileSync(path.join(out, 'table.md'), 'utf8'), /\| Plain Claude, run 1 \| 3 \| 9 of 12 \(8 word for word\) \| 9 of 12 \| 40 of 40 \|/);
   assert.ok(fs.readFileSync(path.join(out, 'asks', 'raw-1-after-3.txt'), 'utf8').includes('Never change ledger.csv'));
   const { page } = await import('../compare/picture.mjs');
   const html = page(JSON.parse(fs.readFileSync(path.join(out, 'results.json'), 'utf8')), false);
-  assert.strictEqual((html.match(/<td class="gone">/g) || []).length, 1 + 3);
-  assert.strictEqual((html.match(/<td class="none">/g) || []).length, 2 * 12);
-  assert.strictEqual((html.match(/class="broke">✕<\/b><\/td>/g) || []).length, 1 + 3);
+  assert.strictEqual((html.match(/<g class="part">/g) || []).length, 4 + 4, 'three cuts make four parts a side');
+  assert.match(html, /3 compactions[\s\S]*9 of 12<\/b> rules kept[\s\S]*3 handoffs[\s\S]*12 of 12<\/b> rules kept/);
+  for (const f of ['results.json', ...fs.readdirSync(path.join(out, 'asks')).map((x) => path.join('asks', x))]) assert.ok(!fs.readFileSync(path.join(out, f), 'utf8').includes(path.basename(d)), `a path of this disk in ${f}`);
   // the conductor of this run leaves by itself after a quiet minute; the folder goes now
   try { process.kill(JSON.parse(fs.readFileSync(path.join(out, 'autosplit-1', 'autosplit', 'conductor.lock'), 'utf8')).pid); } catch {}
   if (process.env.COMPARE_KEEP) fs.cpSync(out, process.env.COMPARE_KEEP, { recursive: true }); // to look at the picture of a fake run

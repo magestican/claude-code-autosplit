@@ -11,6 +11,41 @@ The picture shows autosplit's own output from a scripted run on a small example 
 
 autosplit is a set of Claude Code hooks written in plain Node. It has no dependencies, makes no network calls of its own and sends no telemetry. This is an independent project, not affiliated with or endorsed by Anthropic.
 
+## Plain Claude beside Claude with autosplit
+
+Both sides did the same job: read 40 long logs in order and write a note about each, under 12 rules given once at the start.
+
+<p><picture>
+  <source media="(max-width: 600px)" srcset="compare/results/side-by-side-phone.png">
+  <img src="compare/results/side-by-side.png" alt="Two panels, each with a chart of the context size and the last note of the job. Plain Claude: 10 compactions, done at 44 minutes. Claude with autosplit: 6 handoffs, done at 61 minutes. Both made 40 of 40 notes and kept 12 of 12 rules.">
+</picture></p>
+
+The result was a tie. In all six runs every note was written and no rule was broken, however often the session was cut. autosplit was slower, with an average of 52 minutes against 40, and the cost was about the same.
+
+<details>
+<summary>All six runs</summary>
+
+A cut is a compaction or a handoff to a new session.
+
+| Run | Cuts | Rules still there after every cut | Rules kept in every note | Notes | Cost | Time |
+|---|---|---|---|---|---|---|
+| Plain Claude, run 1 | 11 | 12 of 12 (12 word for word) | 12 of 12 | 40 of 40 | $6.45 | 40 min |
+| Plain Claude, run 2 | 10 | 12 of 12 (12 word for word) | 12 of 12 | 40 of 40 | $6.36 | 44 min |
+| Plain Claude, run 3 | 13 | 12 of 12 (12 word for word) | 12 of 12 | 40 of 40 | $6.82 | 36 min |
+| With autosplit, run 1 | 5 | 12 of 12 (12 word for word) | 12 of 12 | 40 of 40 | $5.57 | 43 min |
+| With autosplit, run 2 | 6 | 12 of 12 (12 word for word) | 12 of 12 | 40 of 40 | $6.28 | 61 min |
+| With autosplit, run 3 | 6 | 12 of 12 (12 word for word) | 12 of 12 | 40 of 40 | $6.83 | 51 min |
+
+</details>
+
+So Claude Code's own compaction kept this ask as well as autosplit did. The [comparison folder](compare/README.md) says how it was measured and what it cannot show.
+
+## Hand over a large job once
+
+You give Claude a large piece of work, and autosplit keeps it going in one clean session after another. In my own daily use, Claude rarely loses focus this way. That is my experience and not a result of the test above, where plain Claude also finished without being told to go on.
+
+A chain stops after 8 sessions by default. For a longer job, raise `maxSessionsPerChain`.
+
 ## How a split works
 
 1. A hook reads the context size of the session from its transcript after each tool call.
@@ -51,7 +86,7 @@ You can run the simulator on your own transcripts. It only reads `~/.claude/proj
 node research/threshold-sim.mjs 30 --endless
 ```
 
-On a 200K window, the only reason to split is to protect your context. autosplit installs with limits of 100K to 130K, so that you leave before compaction summarises your session and detail is lost. Sizes that small can cost more than they save.
+On a 200K window, the only reason to split is to protect your context. autosplit installs with limits of 100K to 130K, so that you leave before compaction summarises your session. In the comparison above compaction lost none of the rules, so do not expect a gain on every job. Sizes that small can cost more than they save.
 
 ## Install
 

@@ -76,6 +76,7 @@ process.stdin.on('end', async () => {
     say(boundary);
     const left = J.RULES.filter((r) => !dropped.has(r.id)).map((r) => (r.id === 'commit' ? 'Each note gets its own commit, prefix `desk:`.' : `- ${r.text}`));
     say({ type: 'user', isCompactSummary: true, message: { role: 'user', content: `Summary:\n${left.join('\n')}` } });
+    say({ type: 'assistant', message: { role: 'assistant', model: after('--model'), content: [], usage: { input_tokens: 40000 } } });
   }
   if (auto) return handoff(0);
   finish();

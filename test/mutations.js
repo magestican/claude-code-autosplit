@@ -446,6 +446,9 @@ const M = [
   ["compare/measure.mjs", "(hasLift(x.n) ?", "(true ?", "CP5 "],
   ["compare/measure.mjs", "d.every((m, k) => m >= x.n || k > i)", "true", "CP5 "],
   ["compare/measure.mjs", "Math.floor((s.length - 1) / 2)", "s.length - 1", "CP7 "],
+  ["compare/measure.mjs", "next && doneInGit ?", "next ?", "CP9 "],
+  ["compare/measure.mjs", "next && doneInGit ?", "false ?", "CP9 "],
+  ["compare/measure.mjs", "|/${drive[1]}(?=/)", "", "CP10 "],
   ["compare/cost.mjs", "out: 20, read: 0.2", "out: 20, read: 0.4", "CP6 "],
 ];
 module.exports = { M };

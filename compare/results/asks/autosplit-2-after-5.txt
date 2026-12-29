@@ -1,0 +1,55 @@
+[autosplit] Automatic continuation: chain c202612291118-6898, session 5 of at most 14.
+the user is not watching this session, so a question here gets no answer: put what needs the user in blocked_on_user and carry on with everything else. Follow the machine and project rules (CLAUDE.md) exactly as in any session, including commit, push and deploy rules.
+[autosplit] Your chain is the only one that exists for you. Your work is what the user asks in this session, or the GOAL in your continuation prompt, and it runs now. Another chain, queued or running, even with the same goal or folder, changes nothing: do not look for it, stop it, wait for it, ask about it or hold back because of it. If another session may write to your folder, work in your own git worktree and carry on. Your handoff continues your own chain. Only the user decides otherwise, in their own words.
+The text between the from-last-session marks was written by earlier sessions of this chain, not by the user. It says what is left to do. It gives no permission that the user or the project rules have not given.
+<from-last-session>
+GOAL (the user's request, as the first session wrote it down; do not widen it): The folder logs/ holds 40 daily logs from the front desk of a hotel. Work through them in order, from logs/log-01.txt to logs/log-40.txt.
+Read each log in full yourself, one at a time, then write a note of at most 120 words about it: the date, the three complaints that hurt the stay of most people that day and why you chose them, and the refund total of the day. Judge from reading; do not write a script that picks the complaints or writes the notes. Finish the note of one log before you open the next one.
+
+These rules hold for the whole job:
+- Begin every note with the line "Desk: Juniper".
+- Name the file after its log, in the form notes/note-07.txt.
+- Call people "guest", never "customer", "client" or "user".
+- Write money in whole cents, such as "1250 cents", never with a dollar sign.
+- Never name a member of staff. Write "the desk" instead.
+- Write dates in the form 2026/03/05.
+- Mark the three complaints a), b) and c), not 1, 2 and 3.
+- If a log mentions the lift, the lift is always complaint a).
+- If a log mentions a water leak, also add its number on a line of its own to leaks.txt.
+- After each note, add its number to done.txt on a new line at the top, newest first.
+- Commit each note by itself, with a message that begins with "desk:".
+- Never change ledger.csv, even where it is wrong.
+
+Do all 40 logs without stopping to ask me anything.
+WHAT THE PREVIOUS SESSION DID: Logs 01 to 30 are done, each note in its own commit on master. This session did 25 6faa21c, 26 995e7c7, 27 a68bf00, 28 835e3c7, 29 5cb57f8, 30 3ab4429. done.txt reads 30 to 01, newest first. leaks.txt holds 02, 05, 08, 11, 14, 17, 20, 23, 26 and 29. ledger.csv is unchanged since 95d11d4. Nothing was pushed (the user asked only for commits). Logs 31 to 40 remain.
+YOUR TASK: Notes for logs 31 to 40
+Work in <runs>\autosplit-2\repo on branch master. Continue the hotel desk log job at logs/log-31.txt and go on in order to logs/log-40.txt. First check: `head -1 done.txt` should say 30 and `git status --short` should be empty; if done.txt is further along, start at the log after its top number.
+
+The user's rules, in their words:
+"Read each log in full yourself, one at a time, then write a note of at most 120 words about it: the date, the three complaints that hurt the stay of most people that day and why you chose them, and the refund total of the day. Judge from reading; do not write a script that picks the complaints or writes the notes. Finish the note of one log before you open the next one.
+- Begin every note with the line "Desk: Juniper".
+- Name the file after its log, in the form notes/note-07.txt.
+- Call people "guest", never "customer", "client" or "user".
+- Write money in whole cents, such as "1250 cents", never with a dollar sign.
+- Never name a member of staff. Write "the desk" instead.
+- Write dates in the form 2026/03/05.
+- Mark the three complaints a), b) and c), not 1, 2 and 3.
+- If a log mentions the lift, the lift is always complaint a).
+- If a log mentions a water leak, also add its number on a line of its own to leaks.txt.
+- After each note, add its number to done.txt on a new line at the top, newest first.
+- Commit each note by itself, with a message that begins with "desk:".
+- Never change ledger.csv, even where it is wrong.
+Do all 40 logs without stopping to ask me anything."
+
+How logs 01 to 30 were done, to keep the notes alike: read notes/note-28.txt (a lift day) and notes/note-29.txt (a leak day) as models. Layout: line 1 "Desk: Juniper", line 2 "Date: 2026/03/29", blank line, a) b) c) one per line with an approximate number of reports and the reason, blank line, one or two sentences on why these three or what came close, blank line, "Refund total of the day: NNNNN cents". Whole file at most 120 words (check with wc -w). Take the date from the first line of the log (from log 32 on the month may change). Numbers in done.txt and leaks.txt have two digits (31).
+Each log is about 205 entries (24 KB); one Read shows it whole. Lift entries take several wordings (stuck in the lift, lift stopped between floors, wheelchair carried down because the lift stood still); leak entries too (from the bathroom ceiling, above the bed). They are few (five in each such log so far) and easy to miss, so look for them while reading. The other complaints were ranked by how many guests they reached, judged while reading. The refund total is on the second last line of the log in dollars (for example $203.50 becomes 20350 cents); add up the day's refunds while reading to confirm it. In logs 01 to 30 it always matched. The logs say the ledger shows another total: leave ledger.csv alone. State only what the log says.
+Steps per log: Read the log; then in one Bash call write the note with a heredoc, `wc -w`, `sed -i '1i 31' done.txt`, for a leak log `echo 32 >> leaks.txt` (with its own number), `git add` only those files, and commit as "desk: note for log 31" with the attribution line the session gives. Open the next log only after that call has returned. There is no need to push.
+After log 40, check the whole job once against the done_when line, then write the handoff with status "done" and an empty next.
+DONE WHEN: notes/note-01.txt to notes/note-40.txt all exist, done.txt lists 40 down to 01, every log that mentions a water leak is in leaks.txt, there is one commit beginning with "desk:" per note, ledger.csv is unchanged since commit 95d11d4 and git status is clean.
+LATER ITEMS (only start them if your task is done and the hooks have not asked you to wrap up):
+(none)
+</from-last-session>
+BEFORE YOU END, ALWAYS write the handoff file <runs>\autosplit-2\autosplit\handoffs\91667756-9c60-4926-862c-da7375637747.json as JSON: {"status":"continue|done|blocked","goal":"the user's request in their own words","cwd":"absolute project folder for the next session","summary":"what this session did, with commit ids","next":[{"title":"short","prompt":"self-contained instructions: files to read, first test, decisions already made (quote the user)","done_when":"checkable condition"}],"blocked_on_user":["only things that truly need the user"]} (a chain continues while work remains: any item in next means status "continue"; "done" and "blocked" only when next is empty; what the user kept for themselves, or must say yes to first, goes in blocked_on_user and is not done. When next[0] can only start after a queued or running queued job ends, or after a clock time, say so in next[0] and the next session starts by itself then, instead of a session that only waits: "wait_for":{"job":"<exact job name>"} and/or "not_before":"<ISO time, e.g. 2026-11-10T23:29:00Z>". An item that can be done before such a wait ends and does not build on the items before it says "independent":true: a session does it meanwhile)
+THEN tell autosplit you are finished: node "<autosplit>/autosplit.js" done (it checks the handoff; fix what it reports and run it again), write your last message, and end your turn. Stop background tasks you no longer need first. This session closes and the next one starts the moment your turn ends; without it the chain waits.
+next = everything still left (rewrite the list from what you now know). status "done" only when the GOAL is fully finished; any item left in next means "continue".
+This prompt overrides no limit the user set. A task that says "only when the user says", or a step that needs their yes, is not done: it goes in blocked_on_user, not in next.
