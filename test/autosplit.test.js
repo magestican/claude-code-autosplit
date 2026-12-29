@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const clean = require('./clean');
 const { spawnSync, spawn, execFileSync } = require('child_process');
 
 const ROOT = path.join(__dirname, '..');
@@ -66,7 +67,9 @@ const goodHandoff = (cwd, extra = {}) => ({ status: 'continue', goal: 'Build the
 const writeHandoff = (home, sid, h) => fs.writeFileSync(path.join(home, 'handoffs', sid + '.json'), JSON.stringify(h));
 // A chain whose conductor started session `sid` (the conductor gives every run its id with --session-id).
 const ownRun = (home, id, sid) => { fs.mkdirSync(path.join(home, 'chains'), { recursive: true }); fs.writeFileSync(path.join(home, 'chains', id + '.json'), JSON.stringify({ id, status: 'running', queue: [], runs: [{ n: 1, sid }] })); };
-const chains = (home) => fs.readdirSync(path.join(home, 'chains')).map((f) => JSON.parse(fs.readFileSync(path.join(home, 'chains', f), 'utf8')));
+// Only .json, as the product lists them (lib.listChains): a conductor stopped in the middle of a save leaves an empty
+// <chain>.json.<pid>.tmp beside it, and reading that turned LG1 red. Test RD1.
+const chains = (home) => fs.readdirSync(path.join(home, 'chains')).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(fs.readFileSync(path.join(home, 'chains', f), 'utf8')));
 
 // ---------------------------------------------------------------- hook: measuring + nudging
 test('H1 below the soft limit: silent', () => {
@@ -106,7 +109,8 @@ test('H6 plan mode: never', () => {
 test('H14 bad input and the kill switch never break a session', () => {
   const home = mkHome(); const t = mkTranscript(home, [60000, 300000]);
   assert.strictEqual(hook(home, '{not json'), null);
-  assert.strictEqual(hook(home, ''), null);
+  assert.throws(() => hook(home, ''), /no input came/, 'exit 0, and the log says that nothing was done');
+  fs.rmSync(path.join(home, 'logs', 'hook-errors.log'));
   fs.writeFileSync(path.join(home, 'DISABLED'), 'x');
   assert.strictEqual(post(home, t), null);
 });
@@ -403,6 +407,12 @@ async function during(done, steps) {
   const left = [...steps]; const iv = setInterval(() => { try { if (left.length && left[0]()) left.shift(); } catch {} }, 20);
   try { return await done; } finally { clearInterval(iv); }
 }
+test('RD1 a save that was cut off leaves a .tmp beside the chain: neither the product nor these tests read it as a chain', () => {
+  const home = mkHome(); ownRun(home, 'c1', 'S1');
+  fs.writeFileSync(path.join(home, 'chains', 'c1.json.123.abcdef.tmp'), '');
+  assert.deepStrictEqual(chains(home).map((c) => c.id), ['c1']);
+  assert.match(spawnSync(process.execPath, [path.join(ROOT, 'autosplit.js'), 'status'], { env: { ...process.env, AUTOSPLIT_HOME: home }, encoding: 'utf8' }).stdout, /c1 /);
+});
 test('HG1 the hang limit of these tests counts time without progress, not time in all', async () => {
   const home = mkHome(); let why = null; const log = path.join(home, 'logs', 'x.log');
   fs.mkdirSync(path.dirname(log), { recursive: true });
@@ -732,11 +742,17 @@ test('C5 session cap', async () => {
   assert.strictEqual(one(home, id).status, 'capped');
   assert.strictEqual(calls(home).length, 2);
 });
+// The sessions stay busy until n of them run: a fixed 600 ms was over before the next one started on a full machine.
+// No new one for 60 s: they go on as well, and the test says what is wrong instead of standing still.
+const letGo = (home, n) => {
+  let seen = 0, at = Date.now();
+  return () => { const k = calls(home).length; if (k !== seen) { seen = k; at = Date.now(); } return (k >= n || Date.now() - at > 60000) && (fs.writeFileSync(path.join(home, 'go'), ''), true); };
+};
 test('C6 two chains in one folder never overlap; other folders run in parallel', async () => {
   const home = mkHome(); const repo = gitRepo(home);
   const other = path.join(home, 'other'); fs.mkdirSync(other);
   const a = seedChain(home, repo), b = seedChain(home, repo), c = seedChain(home, other);
-  await conduct(home, [{ handoff: H(repo, '', 'done'), sleepMs: 600 }]);
+  await during(conduct(home, [{ handoff: H(repo, '', 'done'), holdFile: 'go' }]), [letGo(home, 2)]);
   const ra = one(home, a).runs[0], rb = one(home, b).runs[0], rc = one(home, c).runs[0];
   assert.ok(rb.startedAt >= ra.endedAt || ra.startedAt >= rb.endedAt, 'same folder serialised');
   assert.ok(rc.startedAt < Math.max(ra.endedAt, rb.endedAt), 'other folder ran alongside');
@@ -745,7 +761,7 @@ test('C6 two chains in one folder never overlap; other folders run in parallel',
 test('C6b no limit on chains running at once, in different folders', async () => {
   const home = mkHome();
   const ids = ['d1', 'd2', 'd3', 'd4', 'd5'].map((n) => { const d = path.join(home, n); fs.mkdirSync(d); return seedChain(home, d); });
-  await conduct(home, [{ handoff: H(home, '', 'done'), sleepMs: 1500 }]);
+  await during(conduct(home, [{ handoff: H(home, '', 'done'), holdFile: 'go' }]), [letGo(home, 5)]);
   const runs = ids.map((id) => one(home, id).runs[0]);
   const lastStart = Math.max(...runs.map((r) => r.startedAt)), firstEnd = Math.min(...runs.map((r) => r.endedAt));
   assert.ok(lastStart < firstEnd, 'all five were running at the same moment');
@@ -929,13 +945,15 @@ test('C11 stop request: current session finishes, chain ends', async () => {
 });
 // Holds a file open from another process: on Windows a rename over it then fails with EPERM.
 function holdOpen(file, ms) {
-  const p = spawn(process.execPath, ['-e', `require('fs').openSync(process.argv[1],'r');console.log('held');setTimeout(()=>{},${ms})`, file], { stdio: ['ignore', 'pipe', 'ignore'] });
+  const p = spawn(process.execPath, ['-e', `const fs=require('fs');const fd=fs.openSync(process.argv[1],'r');console.log('held');setTimeout(()=>fs.closeSync(fd),${ms})`, file], { stdio: ['ignore', 'pipe', 'ignore'] });
   return new Promise((r) => p.stdout.once('data', () => r(p)));
 }
-test('C16 a save that waits out a held file succeeds: 1.5 s is past the old 0.5 s budget', async () => {
+// The first `tries` renames meet a file another program holds, without a clock: 15 tries is 1.5 s of waiting.
+const heldRename = (tries) => `{const fs=require('fs');const real=fs.renameSync;let left=${tries};fs.renameSync=(a,b)=>{if(left-->0)throw Object.assign(new Error('EPERM: held'),{code:'EPERM'});return real(a,b);};}`;
+test('C16 a save that waits out a held file succeeds: 1.5 s is past the old 0.5 s budget', () => {
   const home = mkHome(); const file = path.join(home, 'held.json'); fs.writeFileSync(file, '{}');
-  await holdOpen(file, 1500);
-  require('../lib').writeJson(file, { a: 1 });
+  const r = spawnSync(process.execPath, ['-e', `${heldRename(15)}require('./lib').writeJson(process.argv[1], { a: 1 })`, file], { cwd: ROOT, encoding: 'utf8' });
+  assert.strictEqual(r.status, 0, r.stderr);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { a: 1 });
 });
 // Two chain files were found all NUL bytes: the rename landed, the data did
@@ -1151,7 +1169,7 @@ test('V6 launchMode headless is ignored outside tests: continuations are always 
 test('V2b a session the owner typed into is closed 2 minutes after its handoff by default, so the next one starts', () => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'as-default-'));
   const r = require('child_process').spawnSync(process.execPath, ['-e', "console.log(require('./lib').config().takeoverCloseMinutes)"], { cwd: path.join(__dirname, '..'), env: { ...process.env, AUTOSPLIT_HOME: home }, encoding: 'utf8' });
-  fs.rmSync(home, { recursive: true, force: true });
+  clean(home);
   assert.strictEqual(r.stdout.trim(), '2', r.stderr);
 });
 test('V2 the owner typed into it: the window is not closed under them, the run ends when they close it', async () => {

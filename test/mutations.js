@@ -384,10 +384,10 @@ const M = [
   ['hook.js', 'if (PLUGIN && !fs.existsSync(L.P.config))', 'if (PLUGIN)', 'PL4 '],
   ['lib.js', "process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude')", "path.join(os.homedir(), '.claude')", 'PL5 '],
   // a hook late to its own input (test/hook-stdin.test.js)
-  ['hook.js', 'setTimeout(() => grace(5), STDIN_MS)', 'setTimeout(() => finish(true), STDIN_MS)', 'SI1 '],
-  ['hook.js', 'setTimeout(() => grace(5), STDIN_MS)', 'setTimeout(() => process.exit(0), STDIN_MS)', 'SI2 '],
-  ['hook.js', 'setTimeout(() => setImmediate(grace, steps - 1), 50)', 'setTimeout(() => finish(true), 250)', 'SI4 '],
-  ['hook.js', "    else L.log('hook-errors', `no complete input", "    else if (0) L.log('hook-errors', `no complete input", 'SI3 '],
+  ['hook.js', 'const raw = readInput();', "let raw = ''; process.stdin.on('data', (d) => { raw += d; }); process.stdin.on('end', () => { main(raw); process.exit(0); }); return;", 'SI1 '],
+  ['hook.js', 'try { JSON.parse(s); return s; } catch', 'try { JSON.parse(s); } catch', 'SI2 '],
+  ['hook.js', "else L.log('hook-errors', 'no input came", "else if (0) L.log('hook-errors', 'no input came", 'SI3 '],
+  ['hook.js', 'try { JSON.parse(s); return s; } catch', 'try { return s; } catch', 'SI5 '],
   // a closed session whose process lived on (test/dead-close.test.js)
   ['conductor.js', '  if (r.closedAt) { recheckClosed(c, r, cfg); return; }', '  if (r.closedAt) return;', 'DD1a '],
   ['conductor.js', 'if (run) recheckClosed(now, run, cfg, cfg.closeRetrySeconds * 3000);', '', 'DD1b '],

@@ -15,6 +15,12 @@ const ROOT = path.join(__dirname, '..');
 const HOOK = path.join(ROOT, 'hook.js');
 const CLI = path.join(ROOT, 'autosplit.js');
 const DIRS = [];
+// A session to be closed. It outlives any test: 30 s were over before the closer had started on a full machine.
+function sitter() {
+  const p = spawn(process.execPath, ['-e', 'setTimeout(()=>{},900000)'], { stdio: 'ignore' }); p.unref();
+  process.on('exit', () => { try { p.kill(); } catch {} });
+  return p;
+}
 process.on('exit', () => { for (const d of DIRS) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} } });
 
 function mkHome(cfg = {}) {
@@ -89,7 +95,7 @@ test('D2 a session that ran done is accepted at its Stop although a background t
   assert.ok(st.handedOffAt > 0, 'accepted');
   assert.strictEqual(st.releasedAt, st.handedOffAt, 'released: the wrapper / conductor close it at once');
   assert.strictEqual(st.doneAt, null, 'used once');
-  const chains = fs.readdirSync(path.join(home, 'chains'));
+  const chains = fs.readdirSync(path.join(home, 'chains')).filter((f) => f.endsWith('.json'));
   assert.strictEqual(chains.length, 1, 'the next session is queued');
   assert.strictEqual(JSON.parse(fs.readFileSync(path.join(home, 'chains', chains[0]), 'utf8')).permissionMode, 'auto', 'same permission mode as the session');
 });
@@ -136,7 +142,7 @@ test('D5 a released run is closed after releaseGraceSeconds, past a takeover and
   const home = mkHome({ closeGraceSeconds: 600, takeoverCloseMinutes: 60, releaseGraceSeconds: 0 });
   const t = path.join(home, 't.jsonl'); fs.writeFileSync(t, '');
   const old = (Date.now() - 1000) / 1000; fs.utimesSync(t, old, old);
-  const victim = spawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)'], { stdio: 'ignore' });
+  const victim = sitter();
   const now = Date.now();
   const run = { n: 1, sid: 'R1', pid: victim.pid, startedAt: now - 60000, takenOver: now - 30000 };
   const base = { transcript: t, prompts: [now - 60000, now - 30000], handedOffAt: now - 2000, bgAtStop: now - 1000 };
@@ -152,7 +158,7 @@ test('D5 a released run is closed after releaseGraceSeconds, past a takeover and
 // mode, last-prompt). The grace counted the file time, so a taken-over session with such lines never closed.
 test('D5b a taken-over session that only gets metadata lines after its handoff is closed; a real turn keeps it open', () => {
   const home = mkHome({ takeoverCloseMinutes: 0.05 }); // 3 s
-  const victim = spawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)'], { stdio: 'ignore' });
+  const victim = sitter();
   const now = Date.now();
   const iso = (ms) => new Date(ms).toISOString();
   const conv = (ms) => [{ type: 'user', timestamp: iso(ms - 100), message: { role: 'user', content: 'hi' } }, { type: 'assistant', timestamp: iso(ms), message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }] } }];
@@ -174,26 +180,26 @@ test('D5b a taken-over session that only gets metadata lines after its handoff i
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const ended = async (pid) => { for (let i = 0; i < 300 && alive(pid); i++) await wait(100); return !alive(pid); };
 function closer(home, victim, extraState = {}) {
   setState(home, { releasedAt: Date.now() - 1000, prompts: [Date.now() - 60000], ...extraState });
   fs.writeFileSync(path.join(home, 'chains', 'c1.json'), JSON.stringify({ id: 'c1', status: 'running', runs: [{ n: 1, sid: 'R1', startedAt: Date.now() - 500 }], queue: [{ title: 'T' }] }));
-  return spawn(process.execPath, [path.join(ROOT, 'closer.js'), 'S1', String(victim.pid), 'c1'], { env: ENV(home, { AUTOSPLIT_TICK_MS: '100', AUTOSPLIT_CLOSER_MAX_MS: '20000' }), stdio: 'ignore' });
+  return spawn(process.execPath, [path.join(ROOT, 'closer.js'), 'S1', String(victim.pid), 'c1'], { env: ENV(home, { AUTOSPLIT_TICK_MS: '100', AUTOSPLIT_CLOSER_MAX_MS: '120000' }), stdio: 'ignore' });
 }
 test('D7 the finished plain session is closed only once its continuation has its first prompt', async () => {
   const home = mkHome();
-  const victim = spawn(process.execPath, ['-e', 'setTimeout(()=>{},30000)'], { stdio: 'ignore' });
+  const victim = sitter();
   const cl = closer(home, victim);
   await wait(1200);
   assert.ok(alive(victim.pid), 'the continuation has not started: the old session stays');
   setState(home, { prompts: [Date.now()] }, 'R1'); // its first prompt arrived
   await new Promise((r) => cl.once('exit', r));
-  await wait(300);
-  assert.ok(!alive(victim.pid), 'closed after the continuation started');
+  assert.ok(await ended(victim.pid), 'closed after the continuation started');
   assert.ok(state(home).closedByCloserAt);
 });
 test('D8 the owner typed into it after done: the closer keeps it open', async () => {
   const home = mkHome();
-  const victim = spawn(process.execPath, ['-e', 'setTimeout(()=>{},30000)'], { stdio: 'ignore' });
+  const victim = sitter();
   const cl = closer(home, victim, { prompts: [Date.now()] });
   setState(home, { prompts: [Date.now()] }, 'R1');
   await new Promise((r) => cl.once('exit', r));
@@ -204,16 +210,19 @@ test('D8 the owner typed into it after done: the closer keeps it open', async ()
 // process at once, before the chat could archive itself in the app. A phone chat gets a grace first.
 test('PC1 with a grace the closer waits that long after the start before ending the process', async () => {
   const home = mkHome();
-  const victim = spawn(process.execPath, ['-e', 'setTimeout(()=>{},30000)'], { stdio: 'ignore' });
+  const victim = sitter();
   setState(home, { releasedAt: Date.now() - 1000, prompts: [Date.now() - 60000] });
   fs.writeFileSync(path.join(home, 'chains', 'c1.json'), JSON.stringify({ id: 'c1', status: 'running', runs: [{ n: 1, sid: 'R1', startedAt: Date.now() - 500 }], queue: [{ title: 'T' }] }));
   setState(home, { prompts: [Date.now()] }, 'R1'); // started already
-  const cl = spawn(process.execPath, [path.join(ROOT, 'closer.js'), 'S1', String(victim.pid), 'c1', '2500'], { env: ENV(home, { AUTOSPLIT_TICK_MS: '100', AUTOSPLIT_CLOSER_MAX_MS: '20000' }), stdio: 'ignore' });
-  await wait(1200);
-  assert.ok(alive(victim.pid), 'inside the grace: the chat may still archive itself');
+  // Its looks are counted: "alive after 1.2 s" was also true of a closer that had not started yet, so it proved nothing on a full machine.
+  const looks = path.join(home, 'looks'); const count = path.join(home, 'count.js');
+  fs.writeFileSync(count, `const later = setTimeout; globalThis.setTimeout = (f, ms, ...a) => { if (ms === 100) require('fs').appendFileSync(${JSON.stringify(looks)}, '.'); return later(f, ms, ...a); };`);
+  const cl = spawn(process.execPath, ['--require', count, path.join(ROOT, 'closer.js'), 'S1', String(victim.pid), 'c1', '2500'], { env: ENV(home, { AUTOSPLIT_TICK_MS: '100', AUTOSPLIT_CLOSER_MAX_MS: '120000' }), stdio: 'ignore' });
+  const from = Date.now();
   await new Promise((r) => cl.once('exit', r));
-  await wait(300);
-  assert.ok(!alive(victim.pid), 'ended after the grace');
+  assert.ok(fs.readFileSync(looks, 'utf8').length >= 2, 'it saw the start and waited: the chat may still archive itself');
+  assert.ok(Date.now() - from >= 2500, 'the whole grace');
+  assert.ok(await ended(victim.pid), 'ended after the grace');
 });
 const waitStarted = (home, chain, extra = {}) => new Promise((resolve) => {
   const p = spawn(process.execPath, [CLI, 'wait-started', chain], { env: ENV(home, { AUTOSPLIT_TICK_MS: '100', CLAUDE_CODE_SESSION_ID: 'S1', ...extra }), stdio: ['ignore', 'pipe', 'ignore'] });
@@ -367,7 +376,7 @@ test('EX4 a session the owner typed into leaves by itself too (DD3); one that st
 test('AE1 a resumed run is not closed on the error of the run before it; a new error after its start still closes it', () => {
   const home = mkHome({ closeGraceSeconds: 0 });
   const t = path.join(home, 't.jsonl');
-  const victim = spawn(process.execPath, ['-e', 'setTimeout(()=>{},60000)'], { stdio: 'ignore' });
+  const victim = sitter();
   const now = Date.now();
   const err = (ms) => JSON.stringify({ type: 'assistant', isApiErrorMessage: true, timestamp: new Date(ms).toISOString(), message: { role: 'assistant', content: [{ type: 'text', text: 'API Error: Connection lost mid-response.' }] } }) + '\n';
   fs.writeFileSync(t, err(now - 10000));

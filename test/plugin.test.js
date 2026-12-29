@@ -6,13 +6,14 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const clean = require('./clean');
 const { spawnSync } = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const read = (...p) => JSON.parse(fs.readFileSync(path.join(ROOT, ...p), 'utf8'));
 
 function mk(settings) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'autosplit-plugin-'));
-  test.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  test.after(() => clean(home));
   fs.mkdirSync(path.join(home, '.claude'));
   if (settings) fs.writeFileSync(path.join(home, '.claude', 'settings.json'), JSON.stringify(settings));
   return home;

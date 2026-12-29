@@ -364,7 +364,7 @@ The waiting items stay queued and are handed to that session word for word.
 ## Tests
 
 ```
-node scripts/gate.js                 # every test, five parts at once, with a fake claude
+node scripts/gate.js                 # every test, seven parts at once, with a fake claude
 node test/mutate.js                  # breaks each guard on purpose and proves its test then fails
 sh test/e2e.sh [model]               # real sessions with tiny limits; this one spends real usage
 ```

@@ -6,6 +6,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const clean = require('./clean');
 const { spawnSync } = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const N = require('../notes');
@@ -68,7 +69,7 @@ test('NT9 only the current turn is judged', () => {
 // ---- through the real hook
 function home(cfg) {
   const h = fs.mkdtempSync(path.join(os.tmpdir(), 'autosplit-notes-'));
-  test.after(() => fs.rmSync(h, { recursive: true, force: true }));
+  test.after(() => clean(h));
   for (const d of ['state', 'handoffs', 'chains', 'runs', 'logs']) fs.mkdirSync(path.join(h, d));
   fs.writeFileSync(path.join(h, 'config.json'), JSON.stringify(cfg));
   return h;

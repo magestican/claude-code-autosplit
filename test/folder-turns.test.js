@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const clean = require('./clean');
 
 const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'autosplit-ft-')));
 for (const d of ['state', 'handoffs', 'chains', 'runs', 'logs']) fs.mkdirSync(path.join(home, d));
@@ -13,7 +14,7 @@ process.env.AUTOSPLIT_HOME = home;
 process.env.AUTOSPLIT_NO_WINDOW = '1';
 const { folderHold } = require('../conductor');
 const L = require('../lib');
-test.after(() => fs.rmSync(home, { recursive: true, force: true }));
+test.after(() => clean(home));
 const cfg = { strandedMinutes: 125 };
 
 test('FT1 one folder is taken in turns: the chain that waited longest goes first, a waiting or app chain holds nothing', () => {

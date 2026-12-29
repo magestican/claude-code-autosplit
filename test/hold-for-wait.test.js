@@ -5,6 +5,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const clean = require('./clean');
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'autosplit-hw-'));
 for (const d of ['state', 'handoffs', 'chains', 'runs', 'logs']) fs.mkdirSync(path.join(home, d));
@@ -12,7 +13,7 @@ fs.writeFileSync(path.join(home, 'config.json'), '{}');
 process.env.AUTOSPLIT_HOME = home;
 process.env.AUTOSPLIT_NO_WINDOW = '1';
 const { holdForWait } = require('../conductor');
-test.after(() => fs.rmSync(home, { recursive: true, force: true }));
+test.after(() => clean(home));
 
 function fakeJobq(code) {
   const f = path.join(home, `hq-${code}.js`);

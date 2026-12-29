@@ -742,27 +742,29 @@ function main(raw) {
   }
 }
 
-let raw = '';
-let handled = false;
-function finish(late) {
-  if (handled) return;
-  handled = true;
-  try {
-    let whole = true;
-    if (late) { try { JSON.parse(raw); } catch { whole = false; } }
-    if (whole) main(raw);
-    else L.log('hook-errors', `no complete input after ${STDIN_MS} ms (${raw.length} chars): this hook call did nothing`);
-  } catch (e) { L.log('hook-errors', `${e.stack || e}`.slice(0, 2000)); }
-  process.exit(0);
+// The input is read directly, not through process.stdin events. On a loaded machine the event loop got input that had long been
+// waiting after up to 1.7 s, a direct read after 1 ms (measured), and the time limit that stood here ended 137 hook
+// calls in four days with their input unread: a prompt or a stop that autosplit never knew of (tests SI1..SI5).
+// Whole input is acted on at once, also when stdin stays open. With no input at all it waits as long as Claude Code lets a hook run.
+const STDIN_MS = Number(process.env.AUTOSPLIT_HOOK_STDIN_MS) || 8000; // only for a stdin that answers "nothing yet" (EAGAIN) instead of waiting
+function readInput() {
+  const until = Date.now() + STDIN_MS;
+  const buf = Buffer.alloc(65536);
+  let all = Buffer.alloc(0);
+  for (;;) {
+    let n = 0;
+    try { n = fs.readSync(0, buf, 0, buf.length, null); } catch (e) {
+      if (e.code === 'EAGAIN' && Date.now() < until) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); continue; }
+      if (e.code !== 'EOF' && e.code !== 'EAGAIN') throw e;
+    }
+    if (!n) return all.toString('utf8');
+    all = Buffer.concat([all, buf.subarray(0, n)]);
+    if (buf[n - 1] === 125) { const s = all.toString('utf8'); try { JSON.parse(s); return s; } catch { /* more to come */ } } // 125 = }
+  }
 }
-// Never hold a session up if stdin stays open. On a loaded machine this timer can be due before the input that already
-// waits is read, so reading gets 250 ms more, and what came is acted on (tests SI1..SI4: a lost prompt left no
-// state file and no log line, and the conductor waited for that session until its start limit). The 250 ms come in five
-// steps, each with a turn of the event loop that reads (setImmediate runs after it): one 250 ms timer was used up whole
-// by a single stall, and the process ended with its input unread.
-const STDIN_MS = Number(process.env.AUTOSPLIT_HOOK_STDIN_MS) || 8000;
-const grace = (steps) => (steps ? setTimeout(() => setImmediate(grace, steps - 1), 50) : finish(true));
-setTimeout(() => grace(5), STDIN_MS).unref();
-process.stdin.setEncoding('utf8');
-process.stdin.on('data', (d) => { raw += d; });
-process.stdin.on('end', () => finish(false));
+try {
+  const raw = readInput();
+  if (raw) main(raw);
+  else L.log('hook-errors', 'no input came: this hook call did nothing');
+} catch (e) { L.log('hook-errors', `${e.stack || e}`.slice(0, 2000)); }
+process.exit(0);
