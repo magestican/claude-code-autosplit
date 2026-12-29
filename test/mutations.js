@@ -439,5 +439,13 @@ const M = [
   ['hook.js', "isAuto.since].slice(-20);", 'Date.now()].slice(-20);', 'PV1 '],
   ['conductor.js', '(r.spawnedAt || r.startedAt)', '(r.startedAt)', 'SB1 '],
   ['conductor.js', "String(pid)], { stdio: 'ignore', timeout: cfg.exitCommandSeconds * 1000,", "String(pid)], { stdio: 'ignore', timeout: 30000,", 'EX20 '],
+  // the comparison (compare/)
+  ["compare/run.mjs", "if (!yes) {", "if (false) {", "CP1 "],
+  ["compare/run.mjs", "  if (f) { console.error(", "  if (false) { console.error(", "CP2 "],
+  ["compare/measure.mjs", "rule.known.every(", "rule.known.some(", "CP4 "],
+  ["compare/measure.mjs", "(hasLift(x.n) ?", "(true ?", "CP5 "],
+  ["compare/measure.mjs", "d.every((m, k) => m >= x.n || k > i)", "true", "CP5 "],
+  ["compare/measure.mjs", "Math.floor((s.length - 1) / 2)", "s.length - 1", "CP7 "],
+  ["compare/cost.mjs", "out: 20, read: 0.2", "out: 20, read: 0.4", "CP6 "],
 ];
 module.exports = { M };
