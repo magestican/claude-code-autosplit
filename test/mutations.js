@@ -282,6 +282,7 @@ const M = [
   ['autosplit.js', "const job = st.waitAsked ? '' : L.proseWait((r.h.next || [])[0], L.config());", "const job = '';", 'D9 '],
   ['autosplit.js', "const job = st.waitAsked ? '' : L.proseWait(", 'const job = L.proseWait(', 'D9 '],
   ['conductor.js', "if (notBefore > Date.now()) { chain.notBefore = notBefore;", 'if (false) { chain.notBefore = notBefore;', 'WF2 '],
+  ['conductor.js', 'const waiting = notBefore > r.mtime ||', 'const waiting = notBefore > Date.now() ||', 'WF2c '],
   ['conductor.js', 'chain.stuck = !repeat ? 0 : waiting ? chain.stuck || 0 : (chain.stuck || 0) + 1;', 'chain.stuck = !repeat ? 0 : (chain.stuck || 0) + 1;', 'WF2 '],
   ['conductor.js', 'const over = now - (w.since || 0) >= cfg.waitMaxHours * 3600e3;', 'const over = false;', 'WF3 '],
   ['autosplit.js', 'quietSince: null, notBefore: null, notBeforeWhy: null, waitFor: null });', 'quietSince: null });', 'WF3 '],

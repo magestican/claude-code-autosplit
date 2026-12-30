@@ -11,6 +11,7 @@
 //         metaEveryMs?: number (visible: after its turns, a line with no timestamp is appended to the transcript this
 //         often for 180 s (longer than a test may take), as Remote Control and the cost meter do to an idle session),
 //         notBeforeInMs?: number (the handoff's next[0].not_before is now + this, at the moment it is written),
+//         lingerMs?: number (the run stays open this long after its handoff is written, so the handoff is read late),
 //         promptHookHangs?: number (visible: the first UserPromptSubmit hook hangs and is stopped after this many ms),
 //         noStart?: true (visible: stuck at a startup dialog, no hook ever runs),
 //         arm?: true (the owner's own session crossed the size limit, so its Stop hook takes the handoff) }
@@ -40,6 +41,7 @@ function work(i, step) {
     const h = step.handoff;
     if (step.notBeforeInMs && h && h.next && h.next[0]) h.next[0].not_before = new Date(Date.now() + step.notBeforeInMs).toISOString();
     fs.writeFileSync(path.join(home, 'handoffs', `${sid}.json`), h === 'invalid' ? '{not json' : JSON.stringify(h));
+    if (step.lingerMs) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, step.lingerMs);
   }
 }
 

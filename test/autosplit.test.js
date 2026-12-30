@@ -559,6 +559,14 @@ ${dump(home)}`);
   assert.ok(c.runs[1].startedAt >= t1, `run 2 waited for not_before (${c.runs[1].startedAt - t1} ms)`);
   assert.ok(c.runs[2].startedAt >= t2, `run 3 waited for the second not_before (${c.runs[2].startedAt - t2} ms)`);
 });
+test('WF2c a declared not_before that has passed when the handoff is read is still a declared wait, not a stuck session', async () => {
+  // On a machine at 100 % CPU the conductor read the handoff more than 6 s after it was written and ended the chain as stuck.
+  const home = mkHome({ maxStuck: 1 }); const id = seedChain(home, home);
+  const late = { handoff: H(home, 'SAME'), notBeforeInMs: 3000, lingerMs: 3500 };
+  await conduct(home, [late, late, { handoff: H(home, '', 'done') }]);
+  const c = one(home, id);
+  assert.strictEqual(c.status, 'done', `status ${c.status} (${c.reason})\n${dump(home)}`);
+});
 test('WF3 a wait_for older than waitMaxHours starts the session anyway; retry clears a wait', async () => {
   const home = mkHome(); const repo = gitRepo(home);
   fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')), jobCommand: fakeJobq(home), waitPollSeconds: 0.2, waitMaxHours: 1 }));

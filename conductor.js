@@ -921,7 +921,8 @@ function finalize(chain, run, cfg) {
     // job the next session is to run, and a name alone must not hold a chain back.
     const prose = repeat ? L.proseWait(item, cfg) : '';
     if (prose) { job = prose; L.log('conductor', `chain ${chain.id}: no change on "${item.title}" and its prompt names the queued job "${prose}", which is queued or running: waiting for it (no wait_for was declared)`); }
-    const waiting = notBefore > Date.now() || (!!job && L.jobPending(job, cfg, chain));
+    // The time is compared with when the session wrote it: read late on a loaded machine, it was a declared wait all the same.
+    const waiting = notBefore > r.mtime || (!!job && L.jobPending(job, cfg, chain));
     chain.stuck = !repeat ? 0 : waiting ? chain.stuck || 0 : (chain.stuck || 0) + 1;
     run.nextTitle = item.title;
     if (chain.stuck >= cfg.maxStuck) return finish(chain, 'stuck', `${chain.stuck} sessions in a row made no change and kept the same next task "${run.nextTitle}"`);
