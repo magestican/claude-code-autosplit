@@ -22,12 +22,15 @@ const PARTS = [
 ];
 // A hook call of a stand-in session that never came back is shown, also when all is green (fixtures/fake-claude.js).
 const HANGS = path.join(require('os').tmpdir(), `autosplit-gate-hangs-${process.pid}.log`);
+// Other programs the tests start get 110 s to answer, not 30 s: on a full computer a slow answer is no fault. Below the 120 s
+// without progress after which a test counts as hung.
+const ASK_MS = '110000';
 const n = (out, k) => Number((new RegExp(`^(?:#|ℹ) ${k} (\\d+)`, 'm').exec(out) || [])[1] || 0);
 
 function part([name, args]) {
   return new Promise((resolve) => {
     const t0 = Date.now();
-    const p = spawn(process.execPath, ['--test', '--test-reporter=tap', ...args], { cwd: ROOT, env: { ...process.env, AUTOSPLIT_TEST_HANG_LOG: HANGS }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const p = spawn(process.execPath, ['--test', '--test-reporter=tap', ...args], { cwd: ROOT, env: { ...process.env, AUTOSPLIT_TEST_HANG_LOG: HANGS, AUTOSPLIT_ASK_MS: ASK_MS }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     p.stdout.on('data', (d) => { out += d; }); p.stderr.on('data', (d) => { out += d; });
     p.on('close', (code) => {

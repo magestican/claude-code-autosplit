@@ -7,7 +7,7 @@ const L = require('./lib');
 
 function processes() {
   const cmd = 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,@{n="Started";e={$_.CreationDate.ToFileTimeUtc()}} | ConvertTo-Json -Compress';
-  return JSON.parse(execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8', timeout: 30000, windowsHide: true, maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'ignore'] }));
+  return JSON.parse(execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8', timeout: L.askMs(), windowsHide: true, maxBuffer: 1 << 26, stdio: ['ignore', 'pipe', 'ignore'] }));
 }
 
 // The nearest claude.exe above this hook: this session's own process, never another session's.
@@ -82,7 +82,7 @@ async function acceptAfterGrace(chainId, nonce, o = {}) {
 }
 
 function defaultKill(pid) {
-  execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', timeout: 30000, windowsHide: true });
+  execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', timeout: L.askMs(), windowsHide: true });
 }
 
 // From the hook, which must return: the process list took 3.0 to 10.0 s and a real accept 10.4 s (2026-11-04), the hook timeout is

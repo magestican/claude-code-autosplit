@@ -370,11 +370,15 @@ function looked(c, name, now = Date.now()) {
   return !!(c && c.looked && now - c.looked.at < (c.looked.job === name ? LOOKED_MS : LOOKED_CHAIN_MS));
 }
 
+// How long another program (the queue, powershell, taskkill, ps) gets to answer. Measured on a computer at 97 % CPU: such
+// a call took over 30 s, and the test suite went red although nothing was wrong. The suite gives it longer (scripts/gate.js).
+function askMs() { return Number(process.env.AUTOSPLIT_ASK_MS) || 30000; }
+
 // 'pending' (queued or running), 'checkup' (the same, but stuck or late) or 'over' (ended, unknown, no queue configured).
 function jobState(name, cfg) {
   const cmd = cfg.jobCommand;
   if (!Array.isArray(cmd) || !cmd.length) return 'over';
-  const r = spawnSync(cmd[0], [...cmd.slice(1), 'result', name], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8', timeout: 30000, windowsHide: true });
+  const r = spawnSync(cmd[0], [...cmd.slice(1), 'result', name], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'utf8', timeout: askMs(), windowsHide: true });
   if (r.error) return r.error.code === 'ETIMEDOUT' ? 'pending' : 'over';
   if (r.status === 76) return /"phase": ?"done"/.test(r.stdout) ? 'over' : 'checkup';
   if (r.status !== 75) return 'over';
@@ -638,10 +642,10 @@ function claudePid(fromPid = process.pid) {
   try {
     if (process.platform === 'win32') {
       const ps = 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name)" }';
-      const txt = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 30000, windowsHide: true });
+      const txt = execFileSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: askMs(), windowsHide: true });
       for (const l of txt.split(/\r?\n/)) { const m = /^(\d+) (\d+) (.*)$/.exec(l.trim()); if (m) parents.set(Number(m[1]), { ppid: Number(m[2]), name: m[3] }); }
     } else {
-      const txt = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,comm='], { encoding: 'utf8', timeout: 30000 });
+      const txt = execFileSync('ps', ['-A', '-o', 'pid=,ppid=,comm='], { encoding: 'utf8', timeout: askMs() });
       for (const l of txt.split('\n')) { const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(l); if (m) parents.set(Number(m[1]), { ppid: Number(m[2]), name: path.basename(m[3].trim()) }); }
     }
   } catch { return null; }
@@ -668,6 +672,6 @@ function continuationStarted(c, ownSid) {
 module.exports = {
   continuationStarted, looksLikeHandover, isNotification, lastActivityAt, declaredDone, claudePid,
   P, DEFAULTS, PROFILES, renderRule, isPlugin, installerHookWired, config, configFor, modelProblems, chainModel, needsMigrate, isDisabled, ensureDirs, writeJson, readJson, log,
-  lastUsage, firstUsage, subagentTranscript, handoffPath, jobCommandName, SCHEMA_TEXT, OWNER, blockedOf, validateHandoff, readHandoff, namedJobs, jobPending, jobState, looked, proseWait, declaredWait, readyOrder, waitsNow,
+  lastUsage, firstUsage, subagentTranscript, handoffPath, jobCommandName, SCHEMA_TEXT, OWNER, blockedOf, validateHandoff, readHandoff, namedJobs, jobPending, jobState, askMs, looked, proseWait, declaredWait, readyOrder, waitsNow,
   loadState, saveState, loadChain, saveChain, saveChainPatient, listChains, newChainId, childPermissionMode, bypassHeld, firstPrompt, appContinuations, sessionConfigDir, configDirOfTranscript, OWN_CHAIN_RULE, touchesOtherChains, ownerNamesChains, ownerAsksAboutSessions, readsChainStatusOnly, worksOnAutosplit, readsChainsOnly, isBridge, bridgeArgs, recordBridged, unstartedMinutes, isAlive, normDir,
 };

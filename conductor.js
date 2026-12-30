@@ -486,7 +486,7 @@ function killRun(pid) {
   if (!pid) return;
   if (process.platform === 'win32') {
     let why = '';
-    try { execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', timeout: 30000, windowsHide: true }); } catch (e) { why = e.code || `exit ${e.status}`; }
+    try { execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', timeout: L.askMs(), windowsHide: true }); } catch (e) { why = e.code || `exit ${e.status}`; }
     if (goneWithin(pid, 2000)) return;
     try { process.kill(pid, 'SIGKILL'); } catch (e) { why += ` ${e.code || e.message}`; }
     const gone = goneWithin(pid, 2000);
@@ -516,8 +516,8 @@ function ownProcess(r) {
   let born = NaN;
   try {
     const out = process.platform === 'win32'
-      ? execFileSync('powershell', ['-NoProfile', '-Command', `([DateTimeOffset](Get-Process -Id ${Number(r.pid)}).StartTime).ToUnixTimeMilliseconds()`], { encoding: 'utf8', timeout: 30000, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
-      : String(Date.parse(execFileSync('ps', ['-o', 'lstart=', '-p', String(r.pid)], { encoding: 'utf8', timeout: 30000, env: { ...process.env, LC_ALL: 'C' } })));
+      ? execFileSync('powershell', ['-NoProfile', '-Command', `([DateTimeOffset](Get-Process -Id ${Number(r.pid)}).StartTime).ToUnixTimeMilliseconds()`], { encoding: 'utf8', timeout: L.askMs(), windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+      : String(Date.parse(execFileSync('ps', ['-o', 'lstart=', '-p', String(r.pid)], { encoding: 'utf8', timeout: L.askMs(), env: { ...process.env, LC_ALL: 'C' } })));
     born = Number(out.trim() || NaN);
   } catch {}
   return born >= r.startedAt - 5000 && born <= r.startedAt + 600e3; // spawned after a git snapshot, slow under load
@@ -696,7 +696,7 @@ const permSeen = new Map();
 function wezterm(args, env, done) {
   const bin = env.AUTOSPLIT_WEZTERM || 'wezterm';
   const [cmd, pre] = /\.c?js$/i.test(bin) ? [process.execPath, [bin]] : [bin, []];
-  try { execFile(cmd, [...pre, ...args], { encoding: 'utf8', timeout: 30000, windowsHide: true, env }, (e, out) => done(e, out || '')); } catch (e) { done(e, ''); }
+  try { execFile(cmd, [...pre, ...args], { encoding: 'utf8', timeout: L.askMs(), windowsHide: true, env }, (e, out) => done(e, out || '')); } catch (e) { done(e, ''); }
 }
 function answerPermDialog(c, r, env = process.env) {
   if (!r.inline || !env.WEZTERM_PANE || !env.WEZTERM_UNIX_SOCKET) return false;

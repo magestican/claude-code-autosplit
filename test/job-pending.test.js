@@ -29,6 +29,22 @@ test('HP4 any other exit is not pending', () => {
   assert.strictEqual(L.jobPending('j', fake('', 3)), false);
 });
 
+// Four tests went red on a computer at 97 % CPU: the queue's answer took longer than the fixed 30 s and counted as "pending".
+test('HP5 a slow answer is waited for as long as AUTOSPLIT_ASK_MS says, 30 s when it says nothing', () => {
+  const cfg = fake('', 0);
+  fs.writeFileSync(cfg.jobCommand[1], "setTimeout(() => { process.stdout.write('{\"phase\": \"done\"}'); process.exit(0); }, 3000)");
+  const was = process.env.AUTOSPLIT_ASK_MS;
+  try {
+    delete process.env.AUTOSPLIT_ASK_MS;
+    assert.strictEqual(L.askMs(), 30000);
+    process.env.AUTOSPLIT_ASK_MS = '1000';
+    assert.strictEqual(L.jobState('j', cfg), 'pending', 'no answer in time: asked again later');
+    process.env.AUTOSPLIT_ASK_MS = '300000';
+    assert.strictEqual(L.jobState('j', cfg), 'over');
+    for (const f of ['lib.js', 'conductor.js', 'handshake.js']) assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', f), 'utf8'), /timeout: 30000/, f);
+  } finally { if (was === undefined) delete process.env.AUTOSPLIT_ASK_MS; else process.env.AUTOSPLIT_ASK_MS = was; }
+});
+
 // CK7 (2026-12-04): one checkup (76) starts one session. One job started three in 8 minutes.
 const { waitHold, holdForWait } = require('../conductor');
 const CK = (out, code) => ({ ...fake(out, code), waitMaxHours: 12, waitPollSeconds: 30 });

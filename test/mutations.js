@@ -348,6 +348,7 @@ const M = [
   ['lib.js', "LOOKED_CHAIN_MS = 2 * 3600e3", "LOOKED_CHAIN_MS = 200 * 3600e3", 'CK7e '],
   ['lib.js', "const LOOKED_MS = 15 * 60e3;", "const LOOKED_MS = 20 * 60e3;", 'CK7b '],
   ['lib.js', "const LOOKED_MS = 15 * 60e3;", "const LOOKED_MS = 8 * 60e3;", 'CK7b '],
+  ['lib.js', "Number(process.env.AUTOSPLIT_ASK_MS) || 30000", '30000', 'HP5 '],
   ['lib.js', "? 'over' : 'checkup';", "? 'checkup' : 'checkup';", 'CK7a '],
   ['lib.js', "itemWaits(item, cfg, now, c);", "itemWaits(item, cfg, now);", 'CK7c '],
   ['conductor.js', "|| (state === 'checkup' && L.looked(c, w.job, now))", "", 'CK7c '],
