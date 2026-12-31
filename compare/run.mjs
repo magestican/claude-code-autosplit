@@ -3,17 +3,16 @@
 // Without --yes it only says what it would start and what that costs. With it, it uses your own Claude Code login and usage.
 // Then: node compare/measure.mjs <the same dir>, node compare/picture.mjs <the same dir>
 // No CLAUDE.md may lie above the output dir: Claude Code reads the ones of parent folders, and then the raw side is not raw.
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { plan } from "./cost.mjs";
 import { GO_ON, LOGS, PROMPT, ledger, logText, pad } from "./job.mjs";
+import { claudeMdAbove, cleanEnv, start } from "./start.mjs";
 
-const require = createRequire(import.meta.url);
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 const flag = (k) => { const i = args.indexOf(k); return i >= 0 && !!args.splice(i, 1); };
@@ -27,21 +26,9 @@ const jobs = [];
 for (let n = 1; n <= runs; n++) for (const side of ["raw", "autosplit"]) if (!only || only === `${side}-${n}`) jobs.push({ side, name: `${side}-${n}` });
 console.log(plan({ jobs, limit, cap, model }));
 if (!yes) { console.log("Nothing was started. Add --yes to start it."); process.exit(0); }
-for (let d = out; ; d = path.dirname(d)) {
-  const f = [path.join(d, "CLAUDE.md"), path.join(d, ".claude", "CLAUDE.md")].find((x) => fs.existsSync(x));
-  if (f) { console.error(`${f} would be read by both sides. Choose an output dir that has no CLAUDE.md above it.`); process.exit(2); }
-  if (path.dirname(d) === d || d === process.env.COMPARE_TOP) break; // COMPARE_TOP: only for the test, whose temp folder lies in the home folder
-}
+const above = claudeMdAbove(out);
+if (above) { console.error(`${above} would be read by both sides. Choose an output dir that has no CLAUDE.md above it.`); process.exit(2); }
 
-const claude = () => { // a real program, never a shell: the prompt has quotes and line ends in it
-  const bin = process.env.COMPARE_CLAUDE_BIN;
-  return bin ? [process.execPath, [bin]] : require("../conductor.js").claudeCommand();
-};
-const cleanEnv = (extra) => {
-  const env = { ...process.env };
-  for (const k of Object.keys(env)) if (/^(CLAUDECODE$|CLAUDE_CODE_|CLAUDE_PROJECT_DIR$|CLAUDE_EFFORT$|AUTOSPLIT_)/.test(k)) delete env[k];
-  return { ...env, ...extra };
-};
 // The same for both sides: no user settings, hooks, CLAUDE.md, memory or MCP servers.
 const same = (settings) => ["--effort", effort, "--setting-sources", "project", "--strict-mcp-config", "--settings", settings,
   "--allowedTools", "Bash,PowerShell,Read,Write,Edit,Glob,Grep", "--max-budget-usd", String(cap)];
@@ -58,23 +45,7 @@ function makeRepo(repo) {
 }
 const notesMade = (repo) => { try { return new Set(fs.readdirSync(path.join(repo, "notes")).map((f) => (/\d+/.exec(f) || [])[0]).filter(Boolean).map(Number)).size; } catch { return 0; } };
 
-function session(dir, k, prompt, a, env) {
-  const [cmd, pre] = claude();
-  return new Promise((done, no) => {
-    const p = spawn(cmd, [...pre, "-p", ...FIRST, ...a, "--output-format", "json"], { cwd: path.join(dir, "repo"), env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
-    let o = "", e = "";
-    p.stdout.on("data", (d) => { o += d; }); p.stderr.on("data", (d) => { e += d; });
-    p.on("error", no);
-    p.stdin.on("error", () => {});
-    p.stdin.end(prompt);
-    p.on("close", (code) => {
-      fs.writeFileSync(path.join(dir, `result-${k}.json`), o);
-      if (e) fs.writeFileSync(path.join(dir, `result-${k}.err.txt`), e);
-      let r = {}; try { r = JSON.parse(o); } catch {}
-      done({ code, usd: r.total_cost_usd ?? null, subtype: r.subtype || null });
-    });
-  });
-}
+const session = (dir, k, prompt, a, env) => start(dir, k, prompt, [...FIRST, ...a], env);
 
 // autosplit exactly as it is in this repo: its hook on the five events, its rule, its conductor. Two things differ from an install:
 // the sessions run without a window, and the limits are set so that both sides cut near the same size.

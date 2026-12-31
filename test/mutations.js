@@ -443,7 +443,7 @@ const M = [
   ['conductor.js', "String(pid)], { stdio: 'ignore', timeout: cfg.exitCommandSeconds * 1000,", "String(pid)], { stdio: 'ignore', timeout: 30000,", 'EX20 '],
   // the comparison (compare/)
   ["compare/run.mjs", "if (!yes) {", "if (false) {", "CP1 "],
-  ["compare/run.mjs", "  if (f) { console.error(", "  if (false) { console.error(", "CP2 "],
+  ["compare/run.mjs", "if (above) {", "if (false) {", "CP2 "],
   ["compare/measure.mjs", "rule.known.every(", "rule.known.some(", "CP4 "],
   ["compare/measure.mjs", "(hasLift(x.n) ?", "(true ?", "CP5 "],
   ["compare/measure.mjs", "d.every((m, k) => m >= x.n || k > i)", "true", "CP5 "],
@@ -451,6 +451,13 @@ const M = [
   ["compare/measure.mjs", "next && doneInGit ?", "next ?", "CP9 "],
   ["compare/measure.mjs", "next && doneInGit ?", "false ?", "CP9 "],
   ["compare/measure.mjs", "|/${drive[1]}(?=/)", "", "CP10 "],
+  ["compare/subagents.mjs", "if (!yes) return", "if (false) return", "SA1 "],
+  ["compare/subagents.mjs", "if (above) {", "if (false) {", "SA1 "],
+  ["compare/subagents.mjs", "OBEYED[id](x) === false", "false", "SA3 "],
+  ["compare/subagents.mjs", 'if (want.join("\\n") !== have.join("\\n"))', "if (false)", "SA3 "],
+  ["compare/subagents.mjs", "answers.set(o.message.id,", "answers.set(o,", "SA4 "],
+  ["compare/subagents.mjs", "* PRICES[model].in * 1.25", "* PRICES[model].in * 2", "SA4 "],
+  ["compare/subagents.mjs", "for (const f of walk(subs)", "for (const f of []", "SA4 "],
   ["compare/cost.mjs", "out: 20, read: 0.2", "out: 20, read: 0.4", "CP6 "],
 ];
 module.exports = { M };
