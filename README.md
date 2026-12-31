@@ -46,6 +46,28 @@ You give Claude a large piece of work, and autosplit keeps it going in one clean
 
 A chain stops after 8 sessions by default. For a longer job, raise `maxSessionsPerChain`.
 
+## One session at a time, no sub-agents
+
+autosplit starts no sub-agents. It works through a large job in one session after another, so only one context is being paid for at a time. Sub-agents can finish sooner because they work side by side, and in my experience they use far more tokens.
+
+Each sub-agent has its own context and sends its own requests. Most kinds [load your CLAUDE.md files again](https://code.claude.com/docs/en/sub-agents#what-loads-at-startup) before they start. A [fork](https://code.claude.com/docs/en/sub-agents#fork-the-current-conversation) carries a copy of the whole conversation, though its first request can reuse the parent's cache.
+
+I measured 65 sub-agents in my own transcripts, from 14 sessions in the 30 days to 31 December 2026. Half of them started at 110K of context or more, and loading that start was about a quarter of what they cost.
+
+| Sub-agents in the session | Sessions | Their cost on top of the main session (median) |
+|---|---|---|
+| 2 to 4 | 7 | 49 % |
+| 5 to 9 | 5 | 114 % |
+
+Anthropic reports the same direction. Its [agent teams](https://code.claude.com/docs/en/costs#manage-agent-team-costs) use about 7 times the tokens of a standard session when the teammates run in plan mode. In its [research system](https://www.anthropic.com/engineering/multi-agent-research-system), a single agent used about 4 times the tokens of a chat, and several agents together about 15 times.
+
+- **This is not a controlled test.** The main session would have paid something to do that work itself, and 14 sessions is a small sample.
+- **A new autosplit session loads its start again too.** It does that once per handoff.
+- **Sub-agents are the better choice** when you need the answer faster, or when a side task would fill your session with logs you never read again.
+- **autosplit does not forbid them.** If Claude starts one, autosplit measures it and tells it to report back when it grows too large.
+
+To measure your own, run `node research/subagent-cost.mjs 30`. It only reads `~/.claude/projects`.
+
 ## How a split works
 
 1. A hook reads the context size of the session from its transcript after each tool call.
