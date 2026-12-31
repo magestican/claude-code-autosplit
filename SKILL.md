@@ -7,7 +7,8 @@ description: Sessions split themselves before they get big or compact, and the w
 
 Hooks measure every session's context. Past the soft limit Claude is asked to finish the step and
 write a handoff (JSON); past the hard limit new work is refused until it does. The handoff becomes
-a **chain**: fresh sessions continue the task list until the goal is done or blocked. Nothing runs
+a **chain**: fresh sessions continue the task list, one at a time and without sub-agents, until the goal
+is done or blocked. Nothing runs
 headless: every continuation is a normal interactive session in a terminal you can see and type into.
 
 ## How continuations appear

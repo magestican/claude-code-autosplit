@@ -6,7 +6,7 @@
     {
       "name": "autosplit",
       "source": "./",
-      "description": "Ends a Claude Code session before its context gets expensive or compacts, and continues the remaining work in a fresh session."
+      "description": "Ends a Claude Code session before its context gets expensive or compacts, and continues the remaining work in a fresh session, one at a time and without sub-agents."
     }
   ]
 }
