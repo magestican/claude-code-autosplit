@@ -59,9 +59,11 @@ autosplit starts no sub-agents. It works through a large job in one session afte
   <img src="compare/results-subagents/side-by-side.png" alt="Two panels with a chart of the context size over the job. One session: 3.77 dollars, 7 minutes, 7.3 million tokens, context up to 264K. With 3 sub-agents: 2.79 dollars, 3 minutes, 3.0 million tokens, each sub-agent up to about 100K.">
 </picture></p>
 
-**The sub-agents won.** Over three runs a side they cost 23 % less on average and finished in less than half the time, with no mistakes found on either side. I had expected them to cost about three times as much. [All six runs, and what they cannot show](compare/SUBAGENTS.md).
+**The sub-agents won, on a job that was split at the very start.** Over three runs a side they cost 23 % less on average and finished in less than half the time, with no mistakes found on either side. I had expected them to cost about three times as much. [All six runs, and what they cannot show](compare/SUBAGENTS.md).
 
-The job was 24 logs that have nothing to do with each other, so it divides cleanly. The single session read its context again on every call while it grew to as much as 264K, and each sub-agent stopped near 100K.
+The job was 24 logs that have nothing to do with each other, so it divides cleanly. Everything a sub-agent had to know fitted in its first message, because the session had done nothing yet. The single session read its context again on every call while it grew to as much as 264K, and each sub-agent stopped near 100K.
+
+A sub-agent started halfway or late in a session is another case, which I have not tested. It needs what the session has learned by then, so it gets a copy of that context or reads the same files again.
 
 Sub-agents do add up when they repeat each other's reading. Each one pays for its own context, so every extra agent that loads the same material adds that cost again. In my own transcripts of the 30 days to 31 December 2026, sub-agents came on top of the main session like this:
 

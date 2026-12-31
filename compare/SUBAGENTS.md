@@ -1,6 +1,6 @@
 # One session beside a session with 3 sub-agents
 
-**Result:** the 3 sub-agents did the job for 23 % less money and in less than half the time. No mistakes were found on either side. The job splits into independent parts, which suits sub-agents.
+**Result:** the 3 sub-agents did the job for 23 % less money and in less than half the time. No mistakes were found on either side. The job splits into independent parts and was split at the very start, which suits sub-agents.
 
 Design, written on 31 December 2026 before the first of the six runs. The results come below it, whatever they show. After the runs I only explained three things better: what a note holds, what `ledger.csv` is, and that the last sentence of the prompt differs.
 
@@ -50,6 +50,7 @@ I had expected 3 sub-agents to cost about three times as much as one session. Th
 
 ## What it cannot show
 
+- **Sub-agents started halfway or late.** Here they started first, when the session knew nothing they had to be told. Later on, a sub-agent needs what the session has learned, so it gets a copy of that context or reads the same files again.
 - **Work that builds on itself.** When a step needs what came before, sub-agents have to read the same things again or wait for each other. This job had none of that.
 - **Sub-agents with a heavy start.** Here each began at 17K tokens. With a long `CLAUDE.md` and many tools, each one loads all of that before it starts.
 - **autosplit against sub-agents.** That would need a third side.
