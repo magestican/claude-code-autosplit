@@ -1,5 +1,9 @@
 # autosplit for Claude Code
 
+[![Listed in buildwithclaude](https://img.shields.io/badge/listed_in-buildwithclaude-d97757)](https://buildwithclaude.com/plugin/autosplit)
+[![Listed in awesome-claude-code-toolkit](https://img.shields.io/badge/listed_in-awesome--claude--code--toolkit-8a63d2)](https://github.com/rohitg00/awesome-claude-code-toolkit#ecosystem)
+[![Listed on ClaudePluginHub](https://www.claudepluginhub.com/badge/magestican-autosplit)](https://www.claudepluginhub.com/plugins/magestican-autosplit)
+
 autosplit ends a Claude Code session before its context gets expensive or compacts, then continues the remaining work in a fresh session. You do not paste a handover or re-explain anything. Each continuation is a normal interactive session that you can watch and type into.
 
 <p><picture>
