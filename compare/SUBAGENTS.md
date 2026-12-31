@@ -50,7 +50,7 @@ I had expected 3 sub-agents to cost about three times as much as one session. Th
 
 ## What it cannot show
 
-- **Sub-agents started halfway or late.** Here they started first, when the session knew nothing they had to be told. Later on, a sub-agent needs what the session has learned, so it gets a copy of that context or reads the same files again.
+- **Sub-agents started halfway or late.** Here they started first, when the session knew nothing they had to be told. Later on, a sub-agent needs what the session has learned, so it gets a copy of that context or reads the same files again. [The test for that case](LATE.md) is designed and has not run yet.
 - **Work that builds on itself.** When a step needs what came before, sub-agents have to read the same things again or wait for each other. This job had none of that.
 - **Sub-agents with a heavy start.** Here each began at 17K tokens. With a long `CLAUDE.md` and many tools, each one loads all of that before it starts.
 - **autosplit against sub-agents.** That would need a third side.

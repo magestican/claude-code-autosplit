@@ -111,7 +111,8 @@ async function one({ side, name }) {
   }
   const later = chain ? chain.runs : [];
   keepTranscripts(dir, [sid, ...new Set(later.map((r) => r.sid))]);
-  const costs = [...results.map((r) => r.usd), ...later.map((r) => r.costUsd ?? null)];
+  const last = results.some((r) => r.usd == null) ? null : Math.max(...results.map((r) => r.usd)); // a session that is told to go on reports the cost of its earlier parts too
+  const costs = [last, ...later.map((r) => r.costUsd ?? null)];
   const usd = costs.reduce((s, x) => s + (x || 0), 0), seconds = Math.round((Date.now() - started) / 1000);
   fs.writeFileSync(info, JSON.stringify({ side, model, effort, limit, seconds, usd: +usd.toFixed(4),
     costsMissing: costs.filter((x) => x == null).length, // said, not taken as nothing

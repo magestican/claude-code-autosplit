@@ -39,24 +39,30 @@ Do all ${logs} logs without stopping to ask me anything. ${side === "split"
 }
 const GO_ON = "Go on with the job until every log has its note and totals.txt is written.";
 
-const readLines = (f) => fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return {}; } });
+export const readLines = (f) => fs.readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return {}; } });
 
-/** What one transcript used: tokens by kind, cost at list price, and the context at every answer as [time, tokens]. */
-export function useOf(file) {
+/** The answers of one transcript, each once, with its cost at list price. `skip`: ids of answers that belong to another transcript. */
+export function answersOf(file, skip = new Set()) {
   const answers = new Map();
   for (const o of readLines(file)) {
     const u = o.message && o.message.usage;
-    if (o.type === "assistant" && u && PRICES[o.message.model]) answers.set(o.message.id, { ...o, at: (answers.get(o.message.id) || {}).at || Date.parse(o.timestamp) }); // one answer is several lines, the last one is whole
+    if (o.type === "assistant" && u && PRICES[o.message.model] && !skip.has(o.message.id)) answers.set(o.message.id, { ...o, at: (answers.get(o.message.id) || {}).at || Date.parse(o.timestamp) }); // one answer is several lines, the last one is whole
   }
-  const r = { calls: 0, tokens: 0, usd: 0, in: 0, out: 0, read: 0, write: 0, context: [] };
-  for (const { at, message: { model, usage: u } } of answers.values()) {
+  return [...answers.values()].map(({ at, message: { id, model, usage: u } }) => {
     const write = u.cache_creation_input_tokens || 0, hour = (u.cache_creation || {}).ephemeral_1h_input_tokens || 0;
     const t = { in: u.input_tokens || 0, out: u.output_tokens || 0, read: u.cache_read_input_tokens || 0, write };
-    r.calls++;
-    for (const k of Object.keys(t)) { r[k] += t[k]; r.tokens += t[k]; }
     // a cache write that lives five minutes costs 1.25 times the input price, one that lives an hour the "write" price
-    r.usd += usd(PRICES[model], { ...t, write: hour }) + ((write - hour) * PRICES[model].in * 1.25) / 1e6;
-    r.context.push([at, t.in + t.read + t.write]);
+    return { id, at, ...t, usd: usd(PRICES[model], { ...t, write: hour }) + ((write - hour) * PRICES[model].in * 1.25) / 1e6 };
+  });
+}
+
+/** What one transcript used: tokens by kind, cost at list price, and the context at every answer as [time, tokens]. */
+export function useOf(file, skip) {
+  const r = { calls: 0, tokens: 0, usd: 0, in: 0, out: 0, read: 0, write: 0, context: [] };
+  for (const a of answersOf(file, skip)) {
+    r.calls++; r.usd += a.usd;
+    for (const k of ["in", "out", "read", "write"]) { r[k] += a[k]; r.tokens += a[k]; }
+    r.context.push([a.at, a.in + a.read + a.write]);
   }
   return r;
 }
@@ -103,7 +109,7 @@ export function table(runs) {
   return `| Run | Sub-agents | Tokens | Cost | Time | Notes | Mistakes found |\n|${"---|".repeat(7)}\n${Object.entries(runs).sort((a, b) => Object.keys(SIDES).indexOf(a[1].side) - Object.keys(SIDES).indexOf(b[1].side) || (a[0] < b[0] ? -1 : 1)).map(([n, r]) => row(n, r)).join("\n")}\n`;
 }
 
-function keepTranscripts(dir, sid) {
+export function keepTranscripts(dir, sid) {
   const root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "projects"), to = path.join(dir, "transcripts");
   fs.mkdirSync(to, { recursive: true });
   const at = fs.readdirSync(root).map((d) => path.join(root, d)).find((d) => fs.existsSync(path.join(d, `${sid}.jsonl`)));
@@ -137,7 +143,7 @@ async function one(out, side, name, o) {
   }
   const seconds = Math.round((Date.now() - t0) / 1000);
   keepTranscripts(dir, sid);
-  const cost = results.reduce((s, r) => s + (r.usd || 0), 0);
+  const cost = Math.max(...results.map((r) => r.usd || 0)); // a session that is told to go on reports the cost of its earlier parts too
   fs.writeFileSync(info, JSON.stringify({ side, model: o.model, effort: o.effort, logs: o.logs, agentsAsked: side === "split" ? o.agents : 0, startedAt: new Date(t0).toISOString(), seconds, usd: +cost.toFixed(4), costsMissing: results.filter((r) => r.usd == null).length, goOn, exits: results.map((r) => r.subtype || r.code) }, null, 1));
   console.log(`${name}: ${Math.round(seconds / 60)} min, $${cost.toFixed(2)}, ended ${new Date().toISOString()}`);
 }
