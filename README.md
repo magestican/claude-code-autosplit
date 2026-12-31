@@ -52,22 +52,28 @@ A chain stops after 8 sessions by default. For a longer job, raise `maxSessionsP
 
 ## One session at a time, no sub-agents
 
-autosplit starts no sub-agents. It works through a large job in one session after another, so only one context is being paid for at a time. Sub-agents can finish sooner because they work side by side, and in my experience they use far more tokens.
+autosplit starts no sub-agents. It works through a large job in one session after another. To see how sub-agents compare with a single session, I gave both the same job. autosplit was on neither side.
 
-Each sub-agent has its own context and sends its own requests. Most kinds [load your CLAUDE.md files again](https://code.claude.com/docs/en/sub-agents#what-loads-at-startup) before they start. A [fork](https://code.claude.com/docs/en/sub-agents#fork-the-current-conversation) carries a copy of the whole conversation, though its first request can reuse the parent's cache.
+<p><picture>
+  <source media="(max-width: 600px)" srcset="compare/results-subagents/side-by-side-phone.png">
+  <img src="compare/results-subagents/side-by-side.png" alt="Two panels with a chart of the context size over the job. One session: 3.77 dollars, 7 minutes, 7.3 million tokens, context up to 264K. With 3 sub-agents: 2.79 dollars, 3 minutes, 3.0 million tokens, each sub-agent up to about 100K.">
+</picture></p>
 
-I measured 65 sub-agents in my own transcripts, from 14 sessions in the 30 days to 31 December 2026. Half of them started at 110K of context or more, and loading that start was about a quarter of what they cost.
+**The sub-agents won.** Over three runs a side they cost 23 % less on average and finished in less than half the time, with no mistakes found on either side. I had expected them to cost about three times as much. [All six runs, and what they cannot show](compare/SUBAGENTS.md).
+
+The job was 24 logs that have nothing to do with each other, so it divides cleanly. The single session read its context again on every call while it grew to as much as 264K, and each sub-agent stopped near 100K.
+
+Sub-agents do add up when they repeat each other's reading. Each one pays for its own context, so every extra agent that loads the same material adds that cost again. In my own transcripts of the 30 days to 31 December 2026, sub-agents came on top of the main session like this:
 
 | Sub-agents in the session | Sessions | Their cost on top of the main session (median) |
 |---|---|---|
 | 2 to 4 | 7 | 49 % |
 | 5 to 9 | 5 | 114 % |
 
-Anthropic reports the same direction. Its [agent teams](https://code.claude.com/docs/en/costs#manage-agent-team-costs) use about 7 times the tokens of a standard session when the teammates run in plan mode. In its [research system](https://www.anthropic.com/engineering/multi-agent-research-system), a single agent used about 4 times the tokens of a chat, and several agents together about 15 times.
+That table is not a comparison, because the main session would have paid something to do the same work itself. Half of the 65 sub-agents behind it started at 110K of context or more. In the test they started at 17K.
 
-- **This is not a controlled test.** The main session would have paid something to do that work itself, and 14 sessions is a small sample.
-- **A new autosplit session loads its start again too.** It does that once per handoff.
-- **Sub-agents are the better choice** when you need the answer faster, or when a side task would fill your session with logs you never read again.
+- **Use sub-agents** when the parts are independent, when you need the answer faster, or when a side task would fill your session with logs you never read again.
+- **One session after another** is meant for work where each step builds on the one before. I have not tested sub-agents on that kind of job.
 - **autosplit does not forbid them.** If Claude starts one, autosplit measures it and tells it to report back when it grows too large.
 
 To measure your own, run `node research/subagent-cost.mjs 30`. It only reads `~/.claude/projects`.
