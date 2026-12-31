@@ -64,4 +64,12 @@ test('SA4 from start to end: sub-agents are counted, and an answer on two lines 
   assert.deepStrictEqual([split.agents.length, split.tokens, split.usdFromTranscripts, split.wrong], [3, 145000, 0.334, ['note 2: guest']]);
   assert.strictEqual(split.agents[0].kind, 'general-purpose');
   assert.match(fs.readFileSync(path.join(out, 'table.md'), 'utf8'), /\| With sub-agents, run 1 \| 3 \| 0\.1M \| \$0\.33 \| 0 min \| 3 of 3 \| 1 \|/);
+  // the page shows every context: one lane on one side, the main session and three sub-agents on the other
+  return import('../compare/subagents-picture.mjs').then(({ page }) => {
+    const [, a, b] = page({ runs, middle }, false).split('<section');
+    assert.deepStrictEqual([a, b].map((h) => (h.match(/<polyline/g) || []).length), [1, 4]);
+    assert.match(a, /\$0\.12<[\s\S]*The session, up to 100K/);
+    assert.match(b, /With 3 sub-agents[\s\S]*\$0\.33<[\s\S]*Sub-agent 3, up to 10K/);
+    assert.match(a, /all 3 logs/);
+  });
 });

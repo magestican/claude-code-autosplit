@@ -51,7 +51,7 @@ function browser() {
   return all.find((f) => f && fs.existsSync(f));
 }
 /** A picture as high as the page: the page is measured first, because Chrome cuts at the window. */
-function shoot(html, width, file) {
+export function shoot(html, width, file) {
   const exe = browser();
   if (!exe) throw new Error("no Chrome or Edge found: set CHROME to its path");
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "compare-pic-"));

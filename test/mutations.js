@@ -458,6 +458,7 @@ const M = [
   ["compare/subagents.mjs", "answers.set(o.message.id,", "answers.set(o,", "SA4 "],
   ["compare/subagents.mjs", "* PRICES[model].in * 1.25", "* PRICES[model].in * 2", "SA4 "],
   ["compare/subagents.mjs", "for (const f of walk(subs)", "for (const f of []", "SA4 "],
+  ["compare/subagents-picture.mjs", "...r.agents.map((a, i) => [`Sub-agent", "...[].map((a, i) => [`Sub-agent", "SA4 "],
   ["compare/cost.mjs", "out: 20, read: 0.2", "out: 20, read: 0.4", "CP6 "],
 ];
 module.exports = { M };
